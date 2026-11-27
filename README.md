@@ -2,7 +2,9 @@
 
 A local, terminal-style web app for options. Load any US stock, ETF or index and get its option
 chain, volatility, open interest, a strategy builder, a pricing calculator and an interactive
-course on the Greeks. It runs on your own machine and needs no account or API key.
+course on the Greeks. It also reads a list of your holdings and shows what they are worth, where
+the money really is and how diversified it is. It runs on your own machine and needs no account or
+API key.
 
 ## What you need
 
@@ -45,6 +47,7 @@ view after the ticker to land on it (`SPY CHAIN`).
 | 6 | Strategy | Multi-leg positions with payoff, break-evens, odds and net Greeks |
 | 7 | Calculator | Price any option, solve for implied volatility |
 | 8 | Learn | Thirteen lessons with live examples, sliders and quizzes |
+| 9 | Portfolio | Your holdings: value, where the money really is, how diversified it is |
 
 Other keys: `/` jumps to the command line, `[` and `]` step through expiries, `r` reloads, `g`
 opens the glossary and `?` lists every shortcut. On the Chain view the arrow keys move between
@@ -56,15 +59,61 @@ A few things worth knowing:
   contract, the legs of a strategy and the lesson. The browser's Back button steps back through
   the views and tickers you visited.
 - **Everything else is remembered by this browser only**: your watch list, strategy legs, saved
-  positions, lesson progress, calculator inputs, chart range and text size. Another browser, or
-  clearing site data, starts empty.
+  positions, portfolio holdings, lesson progress, calculator inputs, chart range and text size.
+  Another browser, or clearing site data, starts empty.
 - **The screen refreshes every minute** while auto-refresh is ticked. It pauses on the Learn,
-  Calculator and Strategy views and while a slider has the focus.
+  Calculator and Strategy views and while a slider has the focus. The Portfolio view refreshes
+  its prices on the same beat.
 - **Estimates are marked.** A volatility in italics is read off the curve rather than taken from
   that contract's own quote. Grey figures are borrowed from a neighbouring expiry or guessed from
   far-away strikes.
 - The command bar hides while you scroll down and returns when you scroll up. The `A A A` buttons
   set the text size. On the Price view, drag across the chart to zoom into a stretch of dates.
+
+## Your portfolio
+
+The Portfolio view (key 9, or `PORTFOLIO` in the command line) works on a list of holdings that
+you give it.
+
+Getting your holdings in:
+
+- **From Wealthsimple**: on the web, open Documents, choose a custom download, pick "Holdings
+  report (CSV)", choose the accounts and download. Drop the file on the Portfolio view, or press
+  IMPORT.
+- **From anywhere else**: any CSV with a symbol column and a quantity column works. Optional
+  columns are `Book Value` (the total paid), `Currency`, `Account` and `Name`. Write tickers the
+  way Yahoo does: Toronto listings end in `.TO`, coins look like `BTC-CAD`.
+- **By hand**: ADD takes a ticker and a quantity. An option takes its underlying, expiry, strike
+  and type.
+- **To look around first**: TRY A SAMPLE PORTFOLIO loads a made-up one.
+
+The file is read in your browser and is not uploaded. Only ticker symbols leave it: they go to the
+local server, which asks Yahoo for prices. Account numbers in the file are not kept. Quantities and
+costs come from the file, so import a newer one after you trade. Prices are fetched live.
+
+What it shows:
+
+- **Holdings**: value, weight, today's change and gain, in Canadian or US dollars. An option is
+  priced from its live chain and shown with the shares it behaves like and what it loses per day.
+- **Where the money really is**: by sector, asset type, currency and country. Funds are opened up:
+  each one is spread over the sectors, stocks, bonds and cash inside it, and a table lists the
+  largest single companies counting what your funds hold.
+- **Diversification check**: how concentrated the money is, how much the mix swung over the past
+  year, which holdings carried the risk, how the holdings move together, how the mix moves with the
+  S&P 500 and the TSX, and its deepest fall.
+
+Limits worth knowing:
+
+- **It measures and describes.** It does not recommend what to buy or sell.
+- **The past year is not a forecast.** The risk figures show how today's holdings moved over the
+  last twelve months. A calm year says little about a rough one.
+- **Funds are only partly visible.** Yahoo gives the sector mix of a whole fund but only its ten
+  largest holdings, and no country split for funds.
+- **Options are counted by delta.** In the risk figures an option stands for the shares it behaves
+  like today, which changes as the price moves.
+- **No live price**: a holding Yahoo cannot price is valued at the price in the file, and is
+  marked. One with no price at all is left out of every figure, and listed.
+- **Two currencies.** Holdings in Canadian and US dollars are handled. Anything else is left out.
 
 ## Where the numbers come from
 
@@ -74,6 +123,8 @@ Free sources, no key, about 15 minutes delayed:
   Yahoo Finance when Nasdaq has none (most indexes). The status bar names the source in use.
 - **Quotes, price history, ticker search and the risk-free rate**: Yahoo Finance, through
   `yfinance`.
+- **What a holding is and what a fund holds** (sector, country, asset mix, largest holdings), and
+  the US dollar exchange rate: Yahoo Finance too.
 
 Implied volatility and the Greeks are not downloaded. The browser computes them from bid and ask
 prices with the Black-Scholes-Merton model. The limits of that are worth knowing:
@@ -100,6 +151,12 @@ prices with the Black-Scholes-Merton model. The limits of that are worth knowing
                                         implied volatility, Greeks and statistics
     views-*.js  render(root, ctx)       draws the current view from that model
 
+    views-portfolio.js      -- /api/quotes   -->  get_quotes   -- yfinance -->  Yahoo Finance
+                            -- /api/profiles -->  get_profiles
+                            -- /api/closes   -->  get_closes
+    portfolio.js  readHoldings, valuePortfolio, breakdown, riskModel
+                                        the arithmetic behind the Portfolio view
+
 The server only fetches, caches and repackages data. Every calculation happens in the browser,
 in plain JavaScript modules with no build step: edit a file and reload the page.
 
@@ -108,7 +165,8 @@ its own page, so other web sites cannot use it.
 
 ## The code, file by file
 
-Start with `static/js/app.js`, then `model.js`, then any one view.
+Start with `static/js/app.js`, then `model.js`, then any one view. The Portfolio view stands a
+little apart: read `portfolio.js`, then `views-portfolio.js`.
 
 | File | What is in it |
 |---|---|
@@ -124,10 +182,12 @@ Start with `static/js/app.js`, then `model.js`, then any one view.
 | `static/js/views-vol.js` | Volatility and Open interest views |
 | `static/js/views-strategy.js` | Strategy builder and Calculator |
 | `static/js/learn.js`, `learn-widgets.js` | The course: lesson text, and its interactive widgets |
+| `static/js/portfolio.js` | Portfolio maths: reading holdings, valuing them, the breakdowns and the risk measures |
+| `static/js/views-portfolio.js` | The Portfolio view: importing, the holdings table and the panels |
 | `static/js/glossary.js` | Every hover tip and glossary entry |
 | `static/js/expiries.js`, `payoff.js` | The expiry picker and the profit-and-loss chart, shared by several views |
 | `static/js/ui.js`, `fmt.js` | Page and chart helpers; number and date formatting |
-| `tests.mjs`, `tests-model.mjs` | The checks (see below) |
+| `tests.mjs`, `tests-model.mjs`, `tests-portfolio.mjs` | The checks (see below) |
 
 To change things:
 
@@ -152,10 +212,12 @@ code. Turn on soft wrap in your editor when reading those.
 
     node tests.mjs
 
-Eighteen checks run offline: the pricing formulas against textbook and reference values, the
-chain model on made-up chains with known answers, strategy maths, and hostile input from links.
-With the server running it also builds live chains for GEMI, SPY, SPX and VIX and checks that
-every number is sane. Set `TERMINAL_URL` if the server is on another port.
+Twenty-six checks run offline: the pricing formulas against textbook and reference values, the
+chain model on made-up chains with known answers, strategy maths, hostile input from links, and
+the portfolio maths (the holdings reader, valuation, breakdowns and risk measures) on inputs whose
+right answers are known. With the server running, nine more build live chains for GEMI, SPY, SPX
+and VIX, and price and measure the sample portfolio, checking that every number is sane. Set
+`TERMINAL_URL` if the server is on another port.
 
 `server.py` checks its own parsing rules each time it starts.
 
@@ -169,6 +231,8 @@ every number is sane. Set `TERMINAL_URL` if the server is on another port.
   older numbers. It retries every minute; press `r` to try now.
 - **No options for a ticker**: the free sources list none for crypto, futures, most funds and many
   foreign shares. The price views still work.
+- **A holdings file is refused**: it needs a heading row with a symbol column and a quantity
+  column. A holding marked FILE PRICE has a ticker Yahoo does not know: press ✎ and correct it.
 - **Charts are missing**: the chart library could not be fetched. Check the connection and reload.
 
 ## Not advice
