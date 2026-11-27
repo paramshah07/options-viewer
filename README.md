@@ -137,8 +137,16 @@ To change things:
 - **Another data source** (a real-time one, say): write a `chain_<name>(symbol, kind)` in
   `server.py` that returns the same rows as `chain_nasdaq`, and put it first in `get_chain()`.
 
-Many lines in the views are long, because each one builds a whole piece of the page. Turn on
-soft wrap in your editor when reading them.
+The JavaScript, CSS and HTML are laid out by [Prettier](https://prettier.io), 120 characters wide
+(settings in `.prettierrc.json`). After editing, tidy up with:
+
+    npx prettier@3.10.1 --write .
+
+`server.py` and `make_app.py` are wrapped by hand to the same width.
+
+Text that appears on screen (lesson paragraphs, glossary entries, tips) is the exception: each
+piece stays on one line however long, so words you see in the app can be found by searching the
+code. Turn on soft wrap in your editor when reading those.
 
 ## Tests
 
