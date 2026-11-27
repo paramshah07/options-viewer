@@ -86,6 +86,7 @@ Getting your holdings in:
 - **By hand**: ADD takes a ticker and a quantity. An option takes its underlying, expiry, strike
   and type.
 - **To look around first**: TRY A SAMPLE PORTFOLIO loads a made-up one.
+- **Live, with no file**: link your brokerage (see "The live link" below).
 
 The file is read in your browser and is not uploaded. Only ticker symbols leave it: they go to the
 local server, which asks Yahoo for prices. Account numbers in the file are not kept. Quantities and
@@ -101,6 +102,41 @@ What it shows:
 - **Diversification check**: how concentrated the money is, how much the mix swung over the past
   year, which holdings carried the risk, how the holdings move together, how the mix moves with the
   S&P 500 and the TSX, and its deepest fall.
+
+### The live link
+
+Optional. With it, the Portfolio view reads your holdings from your brokerage through
+[SnapTrade](https://snaptrade.com/personal), a separate company, and keeps them current by itself:
+it reads again every quarter of an hour while the tab is open, and whenever you press SYNC.
+
+Before you set it up, know what it involves. Wealthsimple has no public way in, so SnapTrade signs
+in with your Wealthsimple login, which you type into SnapTrade's page (never into this app).
+Wealthsimple's Account Security Guarantee asks you not to share your login with another
+organisation. Read its terms and decide whether that suits you. The file import stays available
+either way.
+
+To set it up, press LIVE LINK on the Portfolio view and follow the three steps there:
+
+1. Create a free Personal account at SnapTrade and turn on its two-factor sign-in.
+2. Create a Personal API key in its dashboard, and paste its two values into the dialog.
+3. Press CONNECT A BROKERAGE, sign in to Wealthsimple on SnapTrade's page, come back and press
+   SYNC NOW.
+
+What the link does and does not do:
+
+- **It only reads.** The app asks SnapTrade for accounts, positions, cash and the state of the
+  connection, and nothing else. The connection is opened for data access only. If SnapTrade ever
+  reports a connection that can trade, the dialog says so and tells you how to replace it.
+- **Where the keys are.** In `~/.config/options-terminal/snaptrade.json` on your computer, readable
+  only by you. They are never sent to the page or written to the log. UNLINK deletes them. To
+  remove the connection itself, use SnapTrade's dashboard.
+- **What is kept.** Each account's name and what it holds. Account numbers are left behind.
+- **Hand-added holdings stay.** A sync replaces what the brokerage reports and keeps what you typed
+  in yourself, unless the brokerage now reports the same holding.
+- **Cash** is read too, and shows as its own line in every split.
+- **Options.** An option arrives with its exchange code and is priced from its live chain like any
+  other. One that arrives in a form the app cannot read is valued at the brokerage's price and
+  shown without Greeks.
 
 Limits worth knowing:
 
@@ -125,6 +161,8 @@ Free sources, no key, about 15 minutes delayed:
   `yfinance`.
 - **What a holding is and what a fund holds** (sector, country, asset mix, largest holdings), and
   the US dollar exchange rate: Yahoo Finance too.
+- **Your holdings, once you link a brokerage**: SnapTrade, read-only. Nothing is asked of it until
+  you set the link up.
 
 Implied volatility and the Greeks are not downloaded. The browser computes them from bid and ask
 prices with the Black-Scholes-Merton model. The limits of that are worth knowing:
@@ -154,6 +192,8 @@ prices with the Black-Scholes-Merton model. The limits of that are worth knowing
     views-portfolio.js      -- /api/quotes   -->  get_quotes   -- yfinance -->  Yahoo Finance
                             -- /api/profiles -->  get_profiles
                             -- /api/closes   -->  get_closes
+                            -- /api/snaptrade/holdings --> snaptrade_holdings -- HTTPS --> SnapTrade
+                                                      (only with the live link set up)
     portfolio.js  readHoldings, valuePortfolio, breakdown, riskModel
                                         the arithmetic behind the Portfolio view
 
@@ -170,7 +210,7 @@ little apart: read `portfolio.js`, then `views-portfolio.js`.
 
 | File | What is in it |
 |---|---|
-| `server.py` | The data server: endpoints, the two chain sources, the cache. Standard library plus `yfinance` |
+| `server.py` | The data server: endpoints, the two chain sources, the brokerage link, the cache |
 | `make_app.py` | Builds the double-click macOS launcher |
 | `static/index.html`, `static/app.css` | The page shell and every style |
 | `static/js/app.js` | State, loading, the address bar, the command line, keys, the list of views |
@@ -182,8 +222,8 @@ little apart: read `portfolio.js`, then `views-portfolio.js`.
 | `static/js/views-vol.js` | Volatility and Open interest views |
 | `static/js/views-strategy.js` | Strategy builder and Calculator |
 | `static/js/learn.js`, `learn-widgets.js` | The course: lesson text, and its interactive widgets |
-| `static/js/portfolio.js` | Portfolio maths: reading holdings, valuing them, the breakdowns and the risk measures |
-| `static/js/views-portfolio.js` | The Portfolio view: importing, the holdings table and the panels |
+| `static/js/portfolio.js` | Portfolio maths: reading holdings (file or brokerage), valuing, breakdowns, risk |
+| `static/js/views-portfolio.js` | The Portfolio view: importing, the live link, the table and the panels |
 | `static/js/glossary.js` | Every hover tip and glossary entry |
 | `static/js/expiries.js`, `payoff.js` | The expiry picker and the profit-and-loss chart, shared by several views |
 | `static/js/ui.js`, `fmt.js` | Page and chart helpers; number and date formatting |
@@ -212,14 +252,15 @@ code. Turn on soft wrap in your editor when reading those.
 
     node tests.mjs
 
-Twenty-six checks run offline: the pricing formulas against textbook and reference values, the
+Twenty-eight checks run offline: the pricing formulas against textbook and reference values, the
 chain model on made-up chains with known answers, strategy maths, hostile input from links, and
-the portfolio maths (the holdings reader, valuation, breakdowns and risk measures) on inputs whose
-right answers are known. With the server running, nine more build live chains for GEMI, SPY, SPX
-and VIX, and price and measure the sample portfolio, checking that every number is sane. Set
-`TERMINAL_URL` if the server is on another port.
+the portfolio maths (the holdings reader, the brokerage reader, valuation, breakdowns and risk
+measures) on inputs whose right answers are known. With the server running, nine more build live
+chains for GEMI, SPY, SPX and VIX, and price and measure the sample portfolio, checking that every
+number is sane. Set `TERMINAL_URL` if the server is on another port.
 
-`server.py` checks its own parsing rules each time it starts.
+`server.py` checks its own parsing rules each time it starts, and the way it signs requests to
+SnapTrade. The live link itself can only be tried with real keys.
 
 ## If something goes wrong
 
@@ -231,6 +272,9 @@ and VIX, and price and measure the sample portfolio, checking that every number 
   older numbers. It retries every minute; press `r` to try now.
 - **No options for a ticker**: the free sources list none for crypto, futures, most funds and many
   foreign shares. The price views still work.
+- **"Your brokerage could not be read"**: the banner gives SnapTrade's reason. A connection that
+  has stopped answering needs signing in again: open LINK and press CONNECT A BROKERAGE. Keys that
+  are refused were not pasted in full, or were deleted in SnapTrade's dashboard.
 - **A holdings file is refused**: it needs a heading row with a symbol column and a quantity
   column. A holding marked FILE PRICE has a ticker Yahoo does not know: press ✎ and correct it.
 - **Charts are missing**: the chart library could not be fetched. Check the connection and reload.
