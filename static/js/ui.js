@@ -1,4 +1,5 @@
-// Small UI toolkit: DOM builder, themed Plotly wrapper, hover tips, modal and common controls.
+// Small UI toolkit: DOM builder, themed Plotly wrapper, hover tips, modal, common controls and
+// what the app remembers between visits.
 import { TERMS } from './glossary.js';
 
 // Chart palette for the dark terminal surface. Validated for contrast and colour-blind separation;
@@ -497,9 +498,55 @@ export function flash(el, name, value) {
   return el;
 }
 
+// ---------------------------------------------------------------- what the app remembers
+
 const KEY = 'optionsTerminal.';
-/** localStorage that never throws (private windows, blocked storage). */
-export const store = {
+// The lists the server keeps when the app runs behind a sign-in page, so that every device shows the
+// same ones. Everything else (text size, column choices, the last ticker) stays with each browser.
+const SHARED = ['watch', 'legs', 'saved', 'portfolio', 'done', 'lesson'];
+/** The server's copy of those lists, or null when the app runs privately and all of it stays in this browser. */
+let shared = null;
+try {
+  const res = await fetch('/api/state');
+  if (res.status === 401) location.replace('/login');
+  const body = await res.json();
+  if (body.shared) shared = body.state || {};
+} catch {
+  /* no answer: this browser's own storage is used */
+}
+/** True when the app runs behind a sign-in page (and so keeps its lists on the server). */
+export const signedIn = () => shared !== null;
+
+const waiting = new Map(); // list name -> timer: a list is sent a moment after its last change
+function send(key) {
+  waiting.delete(key);
+  const body = JSON.stringify({ key, value: shared[key] });
+  // keepalive lets a save finish while the page is closing; browsers allow it for small bodies only
+  fetch('/api/state', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body,
+    keepalive: body.length < 60000,
+  }).catch(() => {});
+}
+function sendSoon(key) {
+  clearTimeout(waiting.get(key));
+  waiting.set(
+    key,
+    setTimeout(() => send(key), 400),
+  );
+}
+// A change made just before the tab is hidden or closed is sent at once rather than lost.
+addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'hidden') return;
+  for (const [key, timer] of waiting) {
+    clearTimeout(timer);
+    send(key);
+  }
+});
+
+/** This browser's own storage. It never throws (private windows, blocked storage). */
+const local = {
   get(key, fallback) {
     try {
       const v = localStorage.getItem(KEY + key);
@@ -514,5 +561,17 @@ export const store = {
     } catch {
       /* storage unavailable: settings last for this visit only */
     }
+  },
+};
+/** Where the app keeps things between visits: on the server for the shared lists when signed in, else in this browser. */
+export const store = {
+  get(key, fallback) {
+    if (!shared || !SHARED.includes(key)) return local.get(key, fallback);
+    return key in shared ? shared[key] : fallback;
+  },
+  set(key, value) {
+    if (!shared || !SHARED.includes(key)) return local.set(key, value);
+    shared[key] = value;
+    sendSoon(key);
   },
 };

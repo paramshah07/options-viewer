@@ -1,0 +1,5 @@
+# Only what the Dockerfile copies is sent to the builder. Nothing else in this folder leaves the machine.
+*
+!Dockerfile
+!server.py
+!static

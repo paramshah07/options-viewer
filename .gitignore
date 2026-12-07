@@ -5,5 +5,7 @@ __pycache__/
 # local secrets, such as a data-feed key
 .env
 .claude/settings.local.json
+# holdings exported from a brokerage: private, never for publishing
+*.csv
 # built by make_app.py
 Options Terminal.app/

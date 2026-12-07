@@ -25,6 +25,7 @@ import datetime as dt
 import gzip
 import hashlib
 import hmac
+import http.cookies
 import json
 import mimetypes
 import os
@@ -71,8 +72,15 @@ ASSETS = {"Stocks": ("stockPosition",), "Bonds": ("bondPosition", "convertiblePo
 # The optional brokerage link. Its keys live outside this folder, so they can never end up in git.
 CONFIG = Path(os.environ.get("OPTIONS_TERMINAL_CONFIG") or Path.home() / ".config" / "options-terminal")
 SNAPTRADE_KEYS = CONFIG / "snaptrade.json"
+# Running it for yourself on a server: a password puts the whole app behind a sign-in page (see main()).
+PASSWORD = os.environ.get("APP_PASSWORD") or ""
+SESSION_DAYS, COOKIE = 30, "ot_session"
+MAX_WRONG, LOCKOUT = 10, 600                                      # wrong passwords allowed, and within how many seconds
+STATE_FILE = CONFIG / "state.json"                                # the lists every signed-in device shares
+SHARED_KEYS = {"watch", "legs", "saved", "portfolio", "done", "lesson"}
 SNAPTRADE_URL = os.environ.get("SNAPTRADE_URL", "https://api.snaptrade.com")       # another address only in tests
 UUID = re.compile(r"[0-9a-fA-F-]{8,64}")                           # an account id as SnapTrade writes it
+WEALTHSIMPLE = re.compile("wealthsimple", re.I)                    # its state is shown even before it is linked
 FUND_LIKE = re.compile(r"\b(ETF|Fund|Index|Portfolio|Trust)\b", re.I)      # a fund inside another fund, by its name
 
 
@@ -305,7 +313,7 @@ def get_closes(symbols, rng):
         with _download_lock:
             frame = yf.download(symbols, period=RANGES[rng][0], interval="1d", auto_adjust=True,
                                 progress=False, threads=True)["Close"]
-        frame = frame[frame.index.dayofweek < 5].dropna(how="all").ffill()
+        frame = frame[frame.index.day_of_week < 5].dropna(how="all").ffill()
         closes = {s: [None if v != v else float(f"{v:.8g}") for v in frame[s]]
                   for s in symbols if s in frame and frame[s].notna().any()}
         if not closes:
@@ -481,17 +489,56 @@ def snaptrade(method, path, body=None, keys=None):
         raise ApiError(f"SnapTrade could not be reached: {getattr(exc, 'reason', exc)}")
 
 
-def snaptrade_status():
-    """Whether the link is set up, and the brokerage connections behind it. Never includes the keys."""
+def brokerage_state(brokerage):
+    """What SnapTrade itself says about a brokerage right now: 'maintenance', 'off', 'degraded' or 'working'.
+
+    Under maintenance or switched off, it takes no new connections. Degraded, it may fail or lag.
+    """
+    b = brokerage if isinstance(brokerage, dict) else {}
+    if b.get("maintenance_mode"):
+        return "maintenance"
+    if b.get("enabled") is False:
+        return "off"
+    return "degraded" if b.get("is_degraded") else "working"
+
+
+def snaptrade_wealthsimple():
+    """What SnapTrade says about Wealthsimple right now, connected or not: [{"name", "state"}].
+
+    ponytail: this reads SnapTrade's list of all brokerages, which its documentation marks as not
+    generally available: it may change or go away without notice. So it is a best-effort extra.
+    Any failure gives an empty list and the dialog simply says nothing. If SnapTrade removes the
+    list, delete this function and the "wealthsimple" key in snaptrade_status().
+    """
+    def fetch():
+        listed = snaptrade("GET", "/brokerages") or []
+        return {"found": [
+            {"name": b.get("display_name") or b.get("name") or "Wealthsimple", "state": brokerage_state(b)}
+            for b in listed if isinstance(b, dict)
+            and WEALTHSIMPLE.search(f"{b.get('slug')} {b.get('name')} {b.get('display_name')}")]}
+    try:
+        return cached(("snaptrade", "brokerages"), 300, fetch)["found"]
+    except Exception:
+        return []
+
+
+def snaptrade_status(fresh=False):
+    """Whether the link is set up, and the brokerage connections behind it. Never includes the keys.
+
+    fresh: ask SnapTrade for Wealthsimple's state again rather than reuse an answer a few minutes old.
+    """
     if not snaptrade_keys():
         return {"linked": False, "connections": []}
+    if fresh:
+        _cache.pop(("snaptrade", "brokerages"), None)
     try:
         found = snaptrade("GET", "/authorizations") or []
     except ApiError as exc:
         return {"linked": True, "connections": [], "error": str(exc)}
-    return {"linked": True, "connections": [
+    return {"linked": True, "wealthsimple": snaptrade_wealthsimple(), "connections": [
         {"name": (c.get("brokerage") or {}).get("display_name") or c.get("name") or "Brokerage",
          "canTrade": c.get("type") == "trade", "broken": bool(c.get("disabled")),
+         "state": brokerage_state(c.get("brokerage")),
          "delayed": (c.get("data_freshness_mode") or {}).get("snaptrade") == "delayed"}
         for c in found if isinstance(c, dict)]}
 
@@ -528,8 +575,11 @@ def snaptrade_holdings():
 def snaptrade_portal():
     """A one-time address at SnapTrade for connecting a brokerage. It asks for data access only."""
     url = (snaptrade("POST", "/snapTrade/login", {"connectionType": "read"}) or {}).get("redirectURI") or ""
-    host = urllib.parse.urlsplit(url).hostname or ""
-    if not (host.endswith(".snaptrade.com") or host == urllib.parse.urlsplit(SNAPTRADE_URL).hostname):
+    where = urllib.parse.urlsplit(url)
+    host = where.hostname or ""
+    known = host.endswith(".snaptrade.com") or host == urllib.parse.urlsplit(SNAPTRADE_URL).hostname
+    # The page turns this into a link, so it has to be a web address and nothing else.
+    if where.scheme not in ("http", "https") or not known:
         raise ApiError("SnapTrade did not return a connection page.")
     return {"url": url}
 
@@ -555,6 +605,121 @@ def snaptrade_forget():
     return {"linked": False, "connections": []}
 
 
+# ---------------------------------------------------------------- sign-in and shared lists (cloud use)
+# On your own machine none of this is active. With APP_PASSWORD set, the whole app sits behind a
+# sign-in page, which is what makes it safe to run on a server reached over the internet. Signed
+# in, the lists a person builds (watch list, saved positions, holdings) are kept by the server
+# rather than by one browser, so a phone and a laptop show the same things.
+
+def session_key():
+    """The key that signs sign-ins: a random secret kept with the other private files, mixed with the password.
+
+    Made from the password alone, the key would let anyone who got hold of one sign-in cookie test guesses
+    of the password on their own machine, as fast as they liked. The password is still mixed in, so that
+    changing it ends every sign-in.
+    """
+    path = CONFIG / "session.key"
+    try:
+        secret = path.read_bytes()
+    except OSError:
+        secret = b""
+    if len(secret) < 32:
+        secret = os.urandom(32)
+        try:
+            CONFIG.mkdir(parents=True, exist_ok=True)
+            with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as out:
+                out.write(secret)
+            os.chmod(path, 0o600)       # the mode above only applies to a file that is new
+        except OSError:
+            pass                        # nowhere to keep it: sign-ins then last until the server restarts
+    return hmac.new(secret, PASSWORD.encode(), hashlib.sha256).digest()
+
+
+SESSION_KEY = session_key() if PASSWORD else b""
+
+
+def session_token(now=None):
+    """A sign-in that lasts SESSION_DAYS: its expiry time, signed with SESSION_KEY."""
+    expires = str(int((now or time.time()) + SESSION_DAYS * 86400))
+    return expires + "." + hmac.new(SESSION_KEY, expires.encode(), hashlib.sha256).hexdigest()
+
+
+def valid_session(token, now=None):
+    """True for a token this server signed that has not run out. A new password ends every sign-in."""
+    expires, _, signature = str(token or "").partition(".")
+    good = hmac.new(SESSION_KEY, expires.encode(), hashlib.sha256).hexdigest()
+    signed = hmac.compare_digest(signature.encode(), good.encode())     # as bytes: accented text would raise
+    return expires.isdigit() and signed and int(expires) > (now or time.time())
+
+
+_wrong_passwords = []       # when recent wrong passwords were tried
+_login_lock = threading.Lock()
+
+
+def check_password(given):
+    """True for the right password. MAX_WRONG wrong tries within LOCKOUT seconds close sign-in until they age out."""
+    now = time.time()
+    with _login_lock:
+        _wrong_passwords[:] = [t for t in _wrong_passwords if now - t < LOCKOUT]
+        if len(_wrong_passwords) >= MAX_WRONG:
+            raise ApiError("Too many wrong passwords. Wait ten minutes and try again.", 429)
+        if hmac.compare_digest(str(given).encode(), PASSWORD.encode()):
+            return True
+        _wrong_passwords.append(now)
+        return False
+
+
+_state_lock = threading.Lock()
+
+
+def shared_state():
+    """The lists kept for every device: {"watch": [...], "portfolio": {...}, ...}. Empty when none are saved."""
+    try:
+        saved = json.loads(STATE_FILE.read_text())
+        return saved if isinstance(saved, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_shared(key, value):
+    """Keep one list. The file is replaced in a single step, so a crash never leaves half of it."""
+    if key not in SHARED_KEYS:
+        raise ApiError("That is not one of the lists kept on the server.", 400)
+    with _state_lock:
+        state = {**shared_state(), key: value}
+        CONFIG.mkdir(parents=True, exist_ok=True)
+        fresh = STATE_FILE.with_suffix(".tmp")
+        with os.fdopen(os.open(fresh, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as out:
+            json.dump(state, out, separators=(",", ":"))
+        fresh.replace(STATE_FILE)
+    return {"saved": key}
+
+
+LOGIN_PAGE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in · Options Terminal</title>
+<style>
+  body {{ margin: 0; min-height: 100vh; display: grid; place-items: center; background: #000; color: #f0efec;
+         font: 14px/1.5 ui-monospace, "SF Mono", Menlo, Consolas, monospace; }}
+  form {{ width: min(340px, 90vw); border: 1px solid #ffb000; background: #0c0c0b; padding: 18px; }}
+  h1 {{ margin: 0 0 14px; font-size: 13px; letter-spacing: .1em; color: #ffb000; }}
+  label {{ display: block; color: #898781; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }}
+  input {{ width: 100%; box-sizing: border-box; margin: 6px 0 14px; padding: 8px; background: #000;
+          color: #f0efec; border: 1px solid #3a3a37; font: inherit; }}
+  button {{ width: 100%; padding: 8px; background: #ffb000; color: #000; border: 0; font: inherit;
+           font-weight: 600; cursor: pointer; }}
+  p {{ color: #e66767; margin: 0 0 12px; min-height: 1.5em; }}
+</style></head>
+<body><form method="post" action="/login">
+<h1>OPTIONS TERMINAL</h1>
+<p role="alert">{message}</p>
+<label for="password">Password</label>
+<input id="password" name="password" type="password" autocomplete="current-password" autofocus required>
+<button type="submit">SIGN IN</button>
+</form></body></html>"""
+LOGIN_MESSAGES = {"wrong": "That is not the password.", "locked": "Too many wrong passwords. Wait ten minutes."}
+
+
 # ---------------------------------------------------------------- http
 
 class Server(ThreadingHTTPServer):
@@ -564,7 +729,9 @@ class Server(ThreadingHTTPServer):
 
 class Handler(BaseHTTPRequestHandler):
     server_version = "OptionsTerminal/1.0"
-    protocol_version = "HTTP/1.1"
+    # One request per connection (the base class's HTTP/1.0). If connections were kept open, a body this
+    # server does not read would be taken for the next request on the line. Behind a front door that shares
+    # one connection between visitors, that request could then be answered as someone else, signed in.
 
     def log_message(self, fmt, *args):
         pass
@@ -579,6 +746,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
         if encoding:
             self.send_header("Content-Encoding", encoding)
         self.end_headers()
@@ -599,15 +769,52 @@ class Handler(BaseHTTPRequestHandler):
         the browser to call it. Two checks keep other sites away from the data endpoints: the Host
         header must name this machine (a site that points its own domain at 127.0.0.1 fails that),
         and the browser must not have marked the request as coming from another site.
+        Behind a sign-in the server has a public name instead, and the sign-in does the first job.
         """
         host = (self.headers.get("Host") or "").rsplit(":", 1)[0]
-        return host in LOCAL_HOSTS and self.headers.get("Sec-Fetch-Site", "same-origin") in ("same-origin", "none")
+        named = host in LOCAL_HOSTS or bool(PASSWORD)
+        return named and self.headers.get("Sec-Fetch-Site", "same-origin") in ("same-origin", "none")
+
+    def signed_in(self):
+        """True when no password is set (the app is private to this machine), or the visitor has signed in."""
+        if not PASSWORD:
+            return True
+        jar = http.cookies.SimpleCookie()
+        try:
+            jar.load(self.headers.get("Cookie") or "")
+        except http.cookies.CookieError:
+            return False
+        return COOKIE in jar and valid_session(jar[COOKIE].value)
+
+    def redirect(self, where, session=None):
+        """Send the browser elsewhere. session: a token to sign it in with, or "" to sign it out."""
+        self.send_response(303)
+        self.send_header("Location", where)
+        self.send_header("Content-Length", "0")
+        self.send_header("Cache-Control", "no-store")
+        if session is not None:
+            # Secure whenever the visitor came over https (the host's front door says so in this header).
+            secure = "; Secure" if self.headers.get("X-Forwarded-Proto") == "https" else ""
+            age = SESSION_DAYS * 86400 if session else 0
+            self.send_header("Set-Cookie",
+                             f"{COOKIE}={session}; Path=/; Max-Age={age}; HttpOnly; SameSite=Lax{secure}")
+        self.end_headers()
 
     def do_GET(self):
         _last_request[0] = time.time()
         url = urllib.parse.urlsplit(self.path)
         try:
-            if url.path.startswith("/api/") and not self.from_this_app():
+            if PASSWORD and url.path == "/login":
+                page = LOGIN_PAGE.format(message=LOGIN_MESSAGES.get(url.query, ""))
+                self.send_body(page.encode(), "text/html; charset=utf-8")
+            elif PASSWORD and url.path == "/logout":
+                self.redirect("/login", session="")
+            elif not self.signed_in():      # nothing is served to a stranger, not even the page itself
+                if url.path.startswith("/api/"):
+                    self.send_json({"error": "Sign in first.", "signIn": True}, 401)
+                else:
+                    self.redirect("/login")
+            elif url.path.startswith("/api/") and not self.from_this_app():
                 self.send_json({"error": "This server only answers its own page."}, 403)
             elif url.path == "/api/ping":       # the page's heartbeat: keeps an idle-exit server alive
                 self.send_json({"ok": True})
@@ -619,18 +826,31 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
     def do_POST(self):
-        """The few requests that change something: saving or removing the brokerage keys, opening a connection page."""
+        """The requests that change something: signing in, the brokerage keys, a connection page, a shared list."""
         _last_request[0] = time.time()
-        name = urllib.parse.urlsplit(self.path).path.removeprefix("/api/")
+        path = urllib.parse.urlsplit(self.path).path
+        name = path.removeprefix("/api/")
         length = self.headers.get("Content-Length") or "0"
         size = int(length) if length.isdigit() else -1
         try:
+            if PASSWORD and path == "/login":
+                if not 0 <= size <= 2000:
+                    return self.redirect("/login?wrong")
+                form = urllib.parse.parse_qs(self.rfile.read(size).decode("utf-8", "replace"))
+                try:
+                    right = check_password((form.get("password") or [""])[0])
+                except ApiError:
+                    return self.redirect("/login?locked")
+                if not right:
+                    time.sleep(1)       # a wrong guess costs a second
+                    return self.redirect("/login?wrong")
+                return self.redirect("/", session=session_token())
+            if not self.signed_in():
+                return self.send_json({"error": "Sign in first.", "signIn": True}, 401)
             # A page on another site can post a plain form without asking first, but not JSON: so JSON is required.
             if not self.from_this_app() or not (self.headers.get("Content-Type") or "").startswith("application/json"):
-                self.close_connection = True
                 return self.send_json({"error": "This server only answers its own page."}, 403)
-            if not 0 <= size <= 4096:
-                self.close_connection = True
+            if not 0 <= size <= (600_000 if name == "state" else 4096):     # a long list of holdings is the big one
                 return self.send_json({"error": "That request is too large."}, 413)
             try:
                 body = json.loads(self.rfile.read(size) or b"{}")
@@ -642,6 +862,8 @@ class Handler(BaseHTTPRequestHandler):
                     out = snaptrade_portal()
                 elif name == "snaptrade/forget":
                     out = snaptrade_forget()
+                elif name == "state" and PASSWORD:
+                    out = save_shared(body.get("key"), body.get("value"))
                 else:
                     raise ApiError("Unknown endpoint.", 404)
                 status = 200
@@ -695,9 +917,11 @@ class Handler(BaseHTTPRequestHandler):
                 q = arg("q")[:50]
                 out = search(q) if q else {"results": []}
             elif name == "snaptrade":
-                out = snaptrade_status()
+                out = snaptrade_status(fresh=arg("fresh") == "1")
             elif name == "snaptrade/holdings":
                 out = snaptrade_holdings()
+            elif name == "state":       # shared: whether lists are kept here (only behind a sign-in), and the lists
+                out = {"shared": bool(PASSWORD), "state": shared_state() if PASSWORD else {}}
             else:
                 raise ApiError("Unknown endpoint.", 404)
             status = 200
@@ -706,7 +930,8 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as exc:
             out, status = {"error": f"{type(exc).__name__}: {exc}"}, 502
         self.send_json(out, status)
-        print(f"{status} /api/{name} {dict((k, v[0]) for k, v in query.items())} {time.time() - started:.1f}s"
+        asked = "" if PASSWORD else dict((k, v[0]) for k, v in query.items())    # a host's log need not list tickers
+        print(f"{status} /api/{name} {asked} {time.time() - started:.1f}s"
               + (f" source={out.get('source')}" if name == "chain" and status == 200 else "")
               + (f" error={out['error']}" if status != 200 else ""), file=sys.stderr, flush=True)
 
@@ -736,6 +961,15 @@ def _check():
                                {"substring": "AAPL"}) == "NDXBE2rcbQ4APOILcfKnkSW4ZZm5uRQ+HKvYzj6CRC0="
     assert snaptrade_signature("secret", "/accounts/all", "clientId=abc&timestamp=1") == (
         "2mYwtnJQ0o8xYMp1EldIPmAJUOKglETjgGwLV4QMI0k=")
+    assert [brokerage_state(b) for b in ({"maintenance_mode": True, "enabled": False}, {"enabled": False},
+                                         {"is_degraded": True, "enabled": True}, {"enabled": True}, {}, None)
+            ] == ["maintenance", "off", "degraded", "working", "working", "working"]
+    token = session_token(now=1000)
+    assert valid_session(token, now=1000 + SESSION_DAYS * 86400 - 1), "a fresh sign-in is accepted"
+    assert not valid_session(token, now=1000 + SESSION_DAYS * 86400 + 1), "and runs out"
+    assert not any(valid_session(t, now=1000) for t in ("", "abc", "9999999999.", "9999999999.é", token[:-1] + "x",
+                                                         "9" + token)), "a forged or altered one is not"
+    assert Handler.protocol_version == "HTTP/1.0", "keeping connections open needs every request body read first"
     sectors, assets = fund_makeup({"technology": 0.58, "energy": 0.0, "made_up": 0.1},
                                   {"stockPosition": 0.6, "bondPosition": 0.3, "convertiblePosition": 0.05,
                                    "cashPosition": float("nan")})
@@ -760,17 +994,26 @@ def main():
     _check()
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=int(os.environ.get("PORT", 8765)))
+    ap.add_argument("--host", default=os.environ.get("HOST", "127.0.0.1"),
+                    help="address to listen on. Anything other than this machine needs APP_PASSWORD set")
     ap.add_argument("--no-browser", action="store_true", help="do not open the browser")
     ap.add_argument("--idle-exit", type=int, default=0, metavar="SECONDS",
                     help="stop after this long without a request "
                          "(the app launcher uses it, so no server is left running)")
     args = ap.parse_args()
+    local = args.host in ("127.0.0.1", "localhost", "::1")
+    if not local and not PASSWORD:
+        sys.exit("Refusing to listen beyond this machine without a password: anyone who found the address "
+                 "could read what is in it. Set APP_PASSWORD first.")
+    if PASSWORD and len(PASSWORD) < 12:
+        sys.exit("APP_PASSWORD is too short to stand up to guessing. Use at least 12 characters.")
     try:
-        httpd = Server(("127.0.0.1", args.port), Handler)
+        httpd = Server((args.host, args.port), Handler)
     except OSError as exc:
         sys.exit(f"Could not start on port {args.port}: {exc}. Try --port with another number.")
-    url = f"http://127.0.0.1:{args.port}"
-    print(f"Options Terminal running at {url}  (Ctrl+C to stop)", flush=True)
+    url = f"http://{args.host}:{args.port}"
+    print(f"Options Terminal running at {url}" + (" behind a sign-in page" if PASSWORD else "")
+          + "  (Ctrl+C to stop)", flush=True)
     # Open the Yahoo session now, so the first ticker does not pay for it.
     threading.Thread(target=risk_free_rate, daemon=True).start()
     if args.idle_exit:
@@ -780,7 +1023,7 @@ def main():
             print(f"No requests for {args.idle_exit} seconds: stopping.", flush=True)
             httpd.shutdown()
         threading.Thread(target=watchdog, daemon=True).start()
-    if not args.no_browser:
+    if not args.no_browser and local:
         threading.Timer(0.6, webbrowser.open, [url]).start()
     try:
         httpd.serve_forever()

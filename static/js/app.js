@@ -23,6 +23,7 @@ import {
   modalOpen,
   purgePlots,
   store as disk,
+  signedIn,
   btn,
   seg,
   tone,
@@ -178,6 +179,7 @@ async function api(path, payload) {
     );
   }
   const body = await res.json().catch(() => ({ error: 'The server sent something unreadable.' }));
+  if (res.status === 401) location.replace('/login'); // the sign-in ran out: ask for the password again
   if (!res.ok || body.error) throw new Error(body.error || res.statusText);
   return body;
 }
@@ -767,6 +769,7 @@ function renderTop() {
     sizes,
     btn('GLOSSARY', showGlossary, '', 'Every term in plain English'),
     btn('HELP', showHelp, '', 'Commands and shortcuts'),
+    signedIn() ? btn('LOG OUT', () => location.assign('/logout'), 'ghost', 'Sign out on this device') : null,
   );
   tick();
 }
@@ -1121,7 +1124,7 @@ function showHelp() {
       h(
         'p',
         { class: 'note' },
-        'The address bar holds the ticker, the view, the expiry, the selected contract, the legs of a strategy and the lesson: bookmark it or copy it to come straight back. Other settings (calculator inputs, chart range, columns, text size) and your watch list, saved positions, portfolio holdings and lesson progress are remembered by this browser only.',
+        'The address bar holds the ticker, the view, the expiry, the selected contract, the legs of a strategy and the lesson: bookmark it or copy it to come straight back. Other settings (calculator inputs, chart range, columns, text size) and your watch list, saved positions, portfolio holdings and lesson progress are remembered by this browser only. When the app runs behind a sign-in page, those four are kept by the server instead, so every device you sign in on shows the same ones.',
       ),
       h(
         'p',

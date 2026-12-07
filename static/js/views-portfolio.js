@@ -524,6 +524,23 @@ const linkTrouble = ctx =>
       )
     : null;
 
+// What SnapTrade itself reports about a connected brokerage, when it is anything other than working.
+const BROKERAGE_TROUBLE = {
+  maintenance:
+    ' SnapTrade has it under maintenance right now: it cannot be connected again until that is lifted, and a read may fail. Nothing is wrong on your side.',
+  off: ' SnapTrade has switched it off for now, so it cannot be connected or read. Nothing is wrong on your side.',
+  degraded: ' SnapTrade reports trouble with it right now, so a read may fail or be out of date.',
+};
+
+// What SnapTrade reports about a brokerage that is not connected yet (see snaptrade_wealthsimple in server.py).
+const BEFORE_CONNECTING = {
+  working: ' is not connected yet. SnapTrade reports it as working: press CONNECT A BROKERAGE to connect it.',
+  degraded: ' is not connected yet. SnapTrade reports trouble with it right now, so connecting may fail.',
+  maintenance:
+    ' cannot be connected right now: SnapTrade has it under maintenance. Nothing is wrong on your side. Look again later.',
+  off: ' cannot be connected right now: SnapTrade has switched it off. Nothing is wrong on your side.',
+};
+
 /** The dialog that sets up the live link, shows its state and removes it. */
 function linkDialog(ctx) {
   const body = h('div', { class: 'form' });
@@ -563,7 +580,7 @@ function linkDialog(ctx) {
     draw();
   };
   const recheck = async () => {
-    const status = await ask('/api/snaptrade', undefined, 'Asking SnapTrade…');
+    const status = await ask('/api/snaptrade?fresh=1', undefined, 'Asking SnapTrade…');
     if (!status) return;
     link.status = status;
     draw();
@@ -593,18 +610,24 @@ function linkDialog(ctx) {
     draw();
     ctx.rerenderView();
   };
-  const describe = c =>
-    h(
+  const describe = c => {
+    // While SnapTrade has a brokerage under maintenance or switched off, signing in again cannot help.
+    const blocked = c.state === 'maintenance' || c.state === 'off';
+    return h(
       'li',
       null,
       h('b', null, c.name),
       c.broken
-        ? ' has stopped answering and needs connecting again. Press CONNECT A BROKERAGE and sign in once more.'
+        ? blocked
+          ? ' has stopped answering.'
+          : ' has stopped answering and needs connecting again. Press CONNECT A BROKERAGE and sign in once more.'
         : c.canTrade
           ? ' is connected with permission to trade. This app never trades, but to be safe remove the connection in SnapTrade’s dashboard and connect again from here: that asks for data access only.'
           : ' is connected, for reading only.',
+      BROKERAGE_TROUBLE[c.state] || '',
       c.delayed && !c.broken ? ' SnapTrade refreshes its data once a day.' : '',
     );
+  };
   function draw() {
     const s = link.status;
     mount(portal);
@@ -635,6 +658,9 @@ function linkDialog(ctx) {
         problem,
         h('div', { class: 'row' }, btn('SAVE THE KEYS', save, 'primary'), btn('CANCEL', closeModal, 'ghost')),
       );
+    // Wealthsimple's state at SnapTrade when it is not connected yet. Best effort: the list may be empty.
+    const connected = s.connections.map(c => String(c.name).toLowerCase());
+    const waiting = (s.wealthsimple || []).filter(b => !connected.includes(String(b.name).toLowerCase()));
     mount(
       body,
       s.error ? note(`SnapTrade could not be asked about your connections: ${s.error}`) : null,
@@ -642,7 +668,18 @@ function linkDialog(ctx) {
         ? h('ul', { class: 'steps' }, s.connections.map(describe))
         : s.error
           ? null
-          : note('The keys are saved, but no brokerage is connected yet. Press CONNECT A BROKERAGE.'),
+          : note('The keys are saved, but no brokerage is connected yet.'),
+      waiting.length
+        ? h(
+            'ul',
+            { class: 'steps' },
+            waiting.map(b =>
+              h('li', null, h('b', null, b.name), BEFORE_CONNECTING[b.state] || BEFORE_CONNECTING.working),
+            ),
+          )
+        : s.connections.length || s.error
+          ? null
+          : note('Press CONNECT A BROKERAGE to connect one.'),
       portal,
       problem,
       h(

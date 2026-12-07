@@ -31,6 +31,52 @@ Or start it from a terminal:
 It opens http://127.0.0.1:8765. Use `--port 9000` for another port and `--no-browser` to skip
 opening the browser. Stop it with Ctrl+C.
 
+## Running it in the cloud
+
+Optional. The app can run on a small server instead of your own machine, so it is there whenever
+you open its address, on any device. Three things change when it does:
+
+- **A sign-in page.** Set `APP_PASSWORD` and nothing is served without it: not the data, not even
+  the page. The server refuses to listen beyond your own machine unless a password of at least 12
+  characters is set. Ten wrong passwords in ten minutes close sign-in for the rest of that time. A
+  sign-in lasts 30 days on that device, and changing the password ends every sign-in.
+- **Shared lists.** Signed in, your watch list, strategy legs, saved positions, portfolio holdings
+  and lesson progress are kept by the server, so a phone and a laptop show the same ones. Text
+  size, column choices and the like stay with each browser.
+- **Quieter logs.** The server's log leaves out which tickers were asked for.
+
+One thing to know first: Yahoo often turns away requests from cloud servers ("too many requests"),
+because many people share their addresses. Prices and fund data can therefore fail there in a way
+they do not at home. A paid data source cures that. See "Where the numbers come from".
+
+### On Fly.io
+
+The repository has a `Dockerfile` and a `fly.toml` for [Fly.io](https://fly.io). One small machine
+that stays on costs about $4 a month. Run these in this folder:
+
+    brew install flyctl
+    fly auth signup
+    fly apps create YOUR-NAME
+    fly volumes create data -r yyz -a YOUR-NAME
+    read -rs pw && printf %s "$pw" | fly secrets set APP_PASSWORD=- -a YOUR-NAME; unset pw
+    fly deploy -a YOUR-NAME --ha=false
+
+`YOUR-NAME` is a name you choose: the app is then at `https://YOUR-NAME.fly.dev`. Put the same name
+on the `app =` line of `fly.toml`. The `read` line waits while you type the password and press
+Return: nothing shows, and the password stays out of your shell's history. The volume keeps the
+brokerage keys, your lists and the secret that signs sign-ins across redeploys. After changing the
+code, `fly deploy` again.
+
+Any host that runs a container works the same way: build the `Dockerfile`, set `APP_PASSWORD`, and
+mount a disk at `/data`.
+
+### Trying the sign-in at home
+
+    APP_PASSWORD='CHANGE-ME' uv run server.py
+
+Use a password of your own, 12 characters or more. The server refuses a shorter one, this example
+included.
+
 ## Find your way around
 
 Type a ticker in the command line at the top and press Enter (`AAPL`, `SPY`, `^SPX`). A company
@@ -60,7 +106,8 @@ A few things worth knowing:
   the views and tickers you visited.
 - **Everything else is remembered by this browser only**: your watch list, strategy legs, saved
   positions, portfolio holdings, lesson progress, calculator inputs, chart range and text size.
-  Another browser, or clearing site data, starts empty.
+  Another browser, or clearing site data, starts empty. (Behind a sign-in page the lists are kept
+  by the server instead: see "Running it in the cloud".)
 - **The screen refreshes every minute** while auto-refresh is ticked. It pauses on the Learn,
   Calculator and Strategy views and while a slider has the focus. The Portfolio view refreshes
   its prices on the same beat.
@@ -127,6 +174,13 @@ What the link does and does not do:
 - **It only reads.** The app asks SnapTrade for accounts, positions, cash and the state of the
   connection, and nothing else. The connection is opened for data access only. If SnapTrade ever
   reports a connection that can trade, the dialog says so and tells you how to replace it.
+- **Trouble on SnapTrade's side is named.** When SnapTrade has a connected brokerage under
+  maintenance, switched off or degraded, the link dialog says so, so a failed read is not mistaken
+  for a fault of yours.
+- **Wealthsimple's state before you connect.** The dialog also says whether SnapTrade is taking
+  Wealthsimple connections right now. This comes from a list that SnapTrade's documentation marks
+  as not generally available, so it is a best-effort line: if SnapTrade changes or removes the
+  list, the line simply stops appearing and everything else works as before.
 - **Where the keys are.** In `~/.config/options-terminal/snaptrade.json` on your computer, readable
   only by you. They are never sent to the page or written to the log. UNLINK deletes them. To
   remove the connection itself, use SnapTrade's dashboard.
@@ -201,7 +255,8 @@ The server only fetches, caches and repackages data. Every calculation happens i
 in plain JavaScript modules with no build step: edit a file and reload the page.
 
 The server listens on this machine only (127.0.0.1) and refuses requests that do not come from
-its own page, so other web sites cannot use it.
+its own page, so other web sites cannot use it. Started with a password, it can listen publicly
+and puts everything behind a sign-in page instead.
 
 ## The code, file by file
 
@@ -212,6 +267,7 @@ little apart: read `portfolio.js`, then `views-portfolio.js`.
 |---|---|
 | `server.py` | The data server: endpoints, the two chain sources, the brokerage link, the cache |
 | `make_app.py` | Builds the double-click macOS launcher |
+| `Dockerfile`, `fly.toml` | For running it on a server: the container, and settings for Fly.io |
 | `static/index.html`, `static/app.css` | The page shell and every style |
 | `static/js/app.js` | State, loading, the address bar, the command line, keys, the list of views |
 | `static/js/model.js` | The chain model (its data shapes are listed at the top) and strategy maths |
@@ -259,8 +315,9 @@ measures) on inputs whose right answers are known. With the server running, nine
 chains for GEMI, SPY, SPX and VIX, and price and measure the sample portfolio, checking that every
 number is sane. Set `TERMINAL_URL` if the server is on another port.
 
-`server.py` checks its own parsing rules each time it starts, and the way it signs requests to
-SnapTrade. The live link itself can only be tried with real keys.
+`server.py` checks its own parsing rules each time it starts, the way it signs requests to
+SnapTrade, and that a sign-in cannot be forged or outlive its time. The live link itself can only
+be tried with real keys.
 
 ## If something goes wrong
 

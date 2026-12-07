@@ -1,0 +1,25 @@
+# Fly.io settings for Options Terminal. See "Running it in the cloud" in the README.
+# Change the name to one of your own: the app is then served at https://<name>.fly.dev
+app = "change-me-options-terminal"
+primary_region = "yyz" # Toronto
+
+[env]
+  OPTIONS_TERMINAL_CONFIG = "/data"
+
+# One machine that stays on, so the first visit of the day does not wait for a start.
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+  auto_start_machines = false
+
+# A small disk for the brokerage keys and your lists, so they outlive a redeploy.
+[mounts]
+  source = "data"
+  destination = "/data"
+
+# The server uses about 150 MB after loading large option chains, so 256 MB would be tight.
+[[vm]]
+  memory = "512mb"
+  cpu_kind = "shared"
+  cpus = 1
