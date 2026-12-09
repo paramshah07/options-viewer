@@ -38,8 +38,9 @@ you open its address, on any device. Three things change when it does:
 
 - **A sign-in page.** Set `APP_PASSWORD` and nothing is served without it: not the data, not even
   the page. The server refuses to listen beyond your own machine unless a password of at least 12
-  characters is set. Ten wrong passwords in ten minutes close sign-in for the rest of that time. A
-  sign-in lasts 30 days on that device, and changing the password ends every sign-in.
+  characters is set. Ten wrong passwords in ten minutes close sign-in to whoever is guessing for the
+  rest of that time, and to nobody else. A hundred from everyone together close it to all. A sign-in
+  lasts 30 days on that device, and changing the password ends every sign-in.
 - **Shared lists.** Signed in, your watch list, strategy legs, saved positions, portfolio holdings
   and lesson progress are kept by the server, so a phone and a laptop show the same ones. Text
   size, column choices and the like stay with each browser.
@@ -68,7 +69,8 @@ brokerage keys, your lists and the secret that signs sign-ins across redeploys. 
 code, `fly deploy` again.
 
 Any host that runs a container works the same way: build the `Dockerfile`, set `APP_PASSWORD`, and
-mount a disk at `/data`.
+mount a disk at `/data`. One difference: behind a front door other than Fly's, wrong passwords from
+all visitors count together, because that door's address is the only one the server sees.
 
 ### Trying the sign-in at home
 

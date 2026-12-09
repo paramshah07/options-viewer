@@ -26,6 +26,7 @@ import gzip
 import hashlib
 import hmac
 import http.cookies
+import ipaddress
 import json
 import mimetypes
 import os
@@ -75,7 +76,8 @@ SNAPTRADE_KEYS = CONFIG / "snaptrade.json"
 # Running it for yourself on a server: a password puts the whole app behind a sign-in page (see main()).
 PASSWORD = os.environ.get("APP_PASSWORD") or ""
 SESSION_DAYS, COOKIE = 30, "ot_session"
-MAX_WRONG, LOCKOUT = 10, 600                                      # wrong passwords allowed, and within how many seconds
+MAX_WRONG, MAX_WRONG_ALL, LOCKOUT = 10, 100, 600                  # wrong passwords: per visitor, in all, in seconds
+ON_FLY = bool(os.environ.get("FLY_APP_NAME"))                     # on Fly.io a header names each visitor's address
 STATE_FILE = CONFIG / "state.json"                                # the lists every signed-in device shares
 SHARED_KEYS = {"watch", "legs", "saved", "portfolio", "done", "lesson"}
 SNAPTRADE_URL = os.environ.get("SNAPTRADE_URL", "https://api.snaptrade.com")       # another address only in tests
@@ -652,20 +654,41 @@ def valid_session(token, now=None):
     return expires.isdigit() and signed and int(expires) > (now or time.time())
 
 
-_wrong_passwords = []       # when recent wrong passwords were tried
+_wrong_passwords = []       # (when, from whom) for each recent wrong password
 _login_lock = threading.Lock()
 
 
-def check_password(given):
-    """True for the right password. MAX_WRONG wrong tries within LOCKOUT seconds close sign-in until they age out."""
-    now = time.time()
+def visitor(address):
+    """Who wrong passwords are counted against: one IPv4 address, or one IPv6 network.
+
+    An internet line comes with a whole IPv6 network, so counting single addresses there would let one
+    person pass for as many visitors as they liked.
+    """
+    try:
+        ip = ipaddress.ip_address(str(address).split("%")[0].strip())
+        ip = getattr(ip, "ipv4_mapped", None) or ip         # an IPv4 address written the IPv6 way
+        return str(ip if ip.version == 4 else ipaddress.ip_network(f"{ip}/64", strict=False).network_address)
+    except ValueError:
+        return "unknown"        # nothing to tell them apart by: these all count as one visitor
+
+
+def check_password(given, who, now=None):
+    """True for the right password.
+
+    MAX_WRONG wrong tries from one visitor within LOCKOUT seconds close sign-in to that visitor until they
+    age out, and to nobody else: someone guessing cannot shut the owner out. MAX_WRONG_ALL from everyone
+    together close it to all, which caps what someone with many addresses can try.
+    """
+    now = now or time.time()
     with _login_lock:
-        _wrong_passwords[:] = [t for t in _wrong_passwords if now - t < LOCKOUT]
-        if len(_wrong_passwords) >= MAX_WRONG:
+        _wrong_passwords[:] = [(t, w) for t, w in _wrong_passwords if now - t < LOCKOUT]
+        # ponytail: the shared ceiling keeps new devices out while many addresses guess at once. A cookie
+        # marking a device that has signed in before could let the owner past it, if that ever happens.
+        if len(_wrong_passwords) >= MAX_WRONG_ALL or sum(w == who for _, w in _wrong_passwords) >= MAX_WRONG:
             raise ApiError("Too many wrong passwords. Wait ten minutes and try again.", 429)
         if hmac.compare_digest(str(given).encode(), PASSWORD.encode()):
             return True
-        _wrong_passwords.append(now)
+        _wrong_passwords.append((now, who))
         return False
 
 
@@ -837,8 +860,11 @@ class Handler(BaseHTTPRequestHandler):
                 if not 0 <= size <= 2000:
                     return self.redirect("/login?wrong")
                 form = urllib.parse.parse_qs(self.rfile.read(size).decode("utf-8", "replace"))
+                # Whose try this is. On Fly the other end of the connection is Fly's own front door, which
+                # names the visitor in a header. Anywhere else a visitor could make that header up.
+                who = visitor(self.headers.get("Fly-Client-IP") if ON_FLY else self.client_address[0])
                 try:
-                    right = check_password((form.get("password") or [""])[0])
+                    right = check_password((form.get("password") or [""])[0], who)
                 except ApiError:
                     return self.redirect("/login?locked")
                 if not right:
@@ -970,6 +996,22 @@ def _check():
     assert not any(valid_session(t, now=1000) for t in ("", "abc", "9999999999.", "9999999999.é", token[:-1] + "x",
                                                          "9" + token)), "a forged or altered one is not"
     assert Handler.protocol_version == "HTTP/1.0", "keeping connections open needs every request body read first"
+
+    def shut(who, now=1000):    # is sign-in closed to this visitor? No password can hold the character tried.
+        try:
+            return check_password("\0", who, now)
+        except ApiError:
+            return True
+    assert not any(shut("203.0.113.5") for _ in range(MAX_WRONG)) and shut("203.0.113.5"), "guessing shuts you out"
+    assert not shut("198.51.100.7"), "and nobody else"
+    assert shut("203.0.113.5", 1000 + LOCKOUT - 1) and not shut("203.0.113.5", 1000 + LOCKOUT + 1), "for a while"
+    assert not any(shut(f"192.0.2.{n}", 5000) for n in range(MAX_WRONG_ALL)) and shut("198.51.100.7", 5000), (
+        "guesses from many addresses are capped together")
+    _wrong_passwords.clear()
+    assert visitor("203.0.113.5") == visitor("::ffff:203.0.113.5") == "203.0.113.5"
+    assert visitor("2001:db8:1:2:aaaa::1") == visitor("2001:db8:1:2::9") == "2001:db8:1:2::", "one line, one visitor"
+    assert visitor("2001:db8:1:3::1") != visitor("2001:db8:1:2::1")
+    assert visitor("no address") == visitor(None) == "unknown"
     sectors, assets = fund_makeup({"technology": 0.58, "energy": 0.0, "made_up": 0.1},
                                   {"stockPosition": 0.6, "bondPosition": 0.3, "convertiblePosition": 0.05,
                                    "cashPosition": float("nan")})
