@@ -41,6 +41,7 @@ import * as volView from './views-vol.js';
 import * as stratView from './views-strategy.js';
 import * as learn from './learn.js';
 import * as portfolioView from './views-portfolio.js';
+import * as hedgeView from './views-hedge.js';
 import { cleanHolding } from './portfolio.js';
 
 const VIEWS = [
@@ -53,6 +54,7 @@ const VIEWS = [
   { id: 'calc', label: 'CALCULATOR', render: stratView.calc },
   { id: 'learn', label: 'LEARN', render: learn.render },
   { id: 'portfolio', label: 'PORTFOLIO', render: portfolioView.render },
+  { id: 'hedge', label: 'HEDGE', render: hedgeView.render },
 ];
 const STANDALONE = ['portfolio']; // views that are not about the ticker on screen, so they need none loaded
 // Words that switch view. Short codes only count after a ticker ("SPY OC"), so that real tickers
@@ -66,6 +68,7 @@ const WORDS = {
   CALCULATOR: 'calc',
   LEARN: 'learn',
   PORTFOLIO: 'portfolio',
+  HEDGE: 'hedge',
 };
 const CODES = {
   ...WORDS,
@@ -86,6 +89,7 @@ const CODES = {
   CALC: 'calc',
   EDU: 'learn',
   PORT: 'portfolio',
+  HDG: 'hedge',
 };
 const DEFAULT_WATCH = ['SPY', 'QQQ', 'IWM', '^SPX', '^VIX', 'AAPL', 'NVDA', 'TSLA'];
 const MAX_WATCH = 40; // the server prices at most this many tickers in one request
@@ -551,7 +555,7 @@ function renderTabs() {
       h(
         'button',
         { class: v.id === app.view ? 'on' : '', key: 'tab:' + v.id, onclick: () => ctx.go(v.id) },
-        h('span', { class: 'key' }, i + 1),
+        h('span', { class: 'key' }, (i + 1) % 10),
         v.label,
       ),
     ),
@@ -734,7 +738,7 @@ function renderStatus() {
       ' command  ',
       h('kbd', null, '1'),
       '–',
-      h('kbd', null, String(VIEWS.length)),
+      h('kbd', null, String(VIEWS.length % 10)),
       ' views  ',
       h('kbd', null, '['),
       h('kbd', null, ']'),
@@ -1060,7 +1064,7 @@ function initKeys() {
     if (ev.key === 'Escape' && modalOpen()) return closeModal();
     if (ev.metaKey || ev.ctrlKey || ev.altKey || modalOpen() || /^(INPUT|SELECT|TEXTAREA)$/.test(ev.target.tagName))
       return;
-    const n = Number(ev.key);
+    const n = ev.key === '0' ? 10 : Number(ev.key); // the number row: 1 to 9, then 0 for the tenth view
     if (ev.key !== ' ' && n >= 1 && n <= VIEWS.length) ctx.go(VIEWS[n - 1].id);
     else if (ev.key === '/') {
       ev.preventDefault();
@@ -1100,7 +1104,7 @@ function showHelp() {
         ),
         row(
           'SPY CHAIN ⏎',
-          'Add a view after the ticker to land on it: OVERVIEW (OV), PRICE (GP), CHAIN (OC), VOLATILITY (VOL), OI, STRATEGY (STRAT), CALCULATOR (CALC), LEARN, PORTFOLIO (PORT). A view word on its own (CHAIN) switches view. Open interest needs the ticker first (SPY OI) or the 5 key, because OI alone is a ticker.',
+          'Add a view after the ticker to land on it: OVERVIEW (OV), PRICE (GP), CHAIN (OC), VOLATILITY (VOL), OI, STRATEGY (STRAT), CALCULATOR (CALC), LEARN, PORTFOLIO (PORT), HEDGE (HDG). A view word on its own (CHAIN) switches view. Open interest needs the ticker first (SPY OI) or the 5 key, because OI alone is a ticker.',
         ),
         row(
           'HELP  GLOSSARY  REFRESH',
@@ -1110,7 +1114,10 @@ function showHelp() {
           '/',
           'Jump to the command line. With nothing typed it lists recent tickers, which open instantly. The command bar hides as you scroll down a page and returns when you scroll up or press this key.',
         ),
-        row('1 … 9', "Switch view. The browser's Back button steps back through the views and tickers you visited."),
+        row(
+          '1 … 9  0',
+          "Switch view: 0 is the tenth, HEDGE. The browser's Back button steps back through the views and tickers you visited.",
+        ),
         row('[  ]', 'Previous and next expiry.'),
         row(
           '← ↑ ↓ →',
@@ -1139,7 +1146,12 @@ function showHelp() {
       h(
         'p',
         { class: 'note' },
-        'The screen refreshes every minute while auto-refresh is ticked. It pauses on the Learn, Calculator and Strategy views and while a slider has the focus, so nothing moves under your hands.',
+        'The Hedge view (0) sizes protection with options on the ticker on screen: puts, a put spread or a collar. It protects either your shares of that ticker or the whole portfolio, counted as the shares of that ticker it has moved like over the past year. It shows how many contracts that takes, what they cost and what the holding makes or loses with and without them. It is a calculator: it does not say whether to hedge.',
+      ),
+      h(
+        'p',
+        { class: 'note' },
+        'The screen refreshes every minute while auto-refresh is ticked. It pauses on the Learn, Calculator, Strategy and Hedge views and while a slider has the focus, so nothing moves under your hands.',
       ),
       h(
         'p',
@@ -1230,7 +1242,9 @@ function start() {
     // A refresh redraws the view, so it waits while that would pull a control out from under the
     // user: on the views that are all inputs, with a dialog open, or while a slider has the focus.
     const busy =
-      ['learn', 'calc', 'strategy'].includes(app.view) || modalOpen() || document.activeElement?.type === 'range';
+      ['learn', 'calc', 'strategy', 'hedge'].includes(app.view) ||
+      modalOpen() ||
+      document.activeElement?.type === 'range';
     if (!app.autoRefresh || document.visibilityState !== 'visible' || busy) return;
     // The Portfolio view fetches its own prices when it is drawn, so drawing it again is its refresh.
     if (STANDALONE.includes(app.view)) renderView();

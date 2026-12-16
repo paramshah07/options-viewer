@@ -1967,3 +1967,13 @@ a.btn {
   flex-basis: 100%;
   font-size: calc(11.5px * var(--text));
 }
+
+/* ---------- hedge ---------- */
+/* the choices sit in one panel, row under row: the expiry picker there needs no frame of its own */
+.hedge-setup .panel-body > * + * {
+  margin-top: 8px;
+}
+.hedge-setup .expiries {
+  border: 0;
+  padding: 0;
+}

@@ -201,4 +201,118 @@ await (await import('./tests-model.mjs')).run(model, test, close);
 
 // ---- the portfolio maths (tests-portfolio.mjs); its live checks need the server running too
 await (await import('./tests-portfolio.mjs')).run(test, close);
+
+// ---- hedge sizing (hedge.js)
+const H = await import('./static/js/hedge.js');
+const now = 1_800_000_000,
+  expiry = { close: now + 60 * 86400, date: '2027-03-19', label: '2027-03-19', q: 0, basis: 1 };
+const listed = (put, strike, mark, delta) => ({
+  exp: expiry,
+  put,
+  strike,
+  mark,
+  delta,
+  sigma: 0.3,
+  id: `${put}${strike}`,
+});
+expiry.puts = [80, 85, 90, 95, 100, 105].map((k, i) =>
+  listed(true, k, [0.3, 0.6, 1.1, 2.1, 3.9, 7][i], -0.06 - 0.1 * i),
+);
+expiry.calls = [95, 100, 105, 110, 115].map((k, i) => listed(false, k, [7.4, 4.2, 2, 0.8, 0.3][i], 0.7 - 0.15 * i));
+const strikesOf = picks => picks?.map(([c, side]) => side * c.strike) ?? null; // sold legs come out negative
+
+test('hedge: contracts by shares and by delta, whole numbers, and what they really cover', () => {
+  assert.deepEqual(H.sizeHedge({ shares: 500 }), { want: 500, exact: 5, contracts: 5, covered: 1, cancelled: null });
+  const half = H.sizeHedge({ shares: 500, part: 0.5, delta: -0.31 });
+  assert.deepEqual([half.want, half.exact, half.contracts, half.covered], [250, 2.5, 3, 0.6]);
+  close(half.cancelled, (3 * 31) / 500, 1e-12, 'three contracts cancel 93 shares of moves today');
+  const byDelta = H.sizeHedge({ shares: 500, part: 0.5, by: 'delta', delta: -0.31 });
+  close(byDelta.exact, 250 / 31, 1e-12, 'each contract cancels 31 shares');
+  assert.equal(byDelta.contracts, 8);
+  close(byDelta.covered, 1.6, 1e-12, 'eight contracts cover more shares than are held');
+  close(byDelta.cancelled, 0.496, 1e-12, 'and cancel half of the moves today');
+  const small = H.sizeHedge({ shares: 30 }); // fewer shares than one contract covers
+  assert.deepEqual([small.contracts, small.exact], [1, 0.3]);
+  close(small.covered, 100 / 30, 1e-12, 'one contract is the smallest size');
+  for (const bad of [{ shares: 0 }, { shares: 100, part: 0 }, { shares: 100, by: 'delta', delta: 0.005 }])
+    assert.equal(H.sizeHedge(bad), null);
+  assert.equal(H.sizeHedge({ shares: 100, by: 'delta' }), null, 'no delta to size by');
+});
+
+test('hedge: the contracts of a put, a put spread and a collar, with their starting strikes', () => {
+  assert.deepEqual(strikesOf(H.hedgePicks(expiry, 'put', 100)), [95]);
+  assert.deepEqual(strikesOf(H.hedgePicks(expiry, 'spread', 100)), [95, -80]);
+  assert.deepEqual(strikesOf(H.hedgePicks(expiry, 'collar', 100)), [95, -105]);
+  assert.deepEqual(strikesOf(H.hedgePicks(expiry, 'collar', 100, { put: 90 })), [90, -110]);
+  assert.deepEqual(strikesOf(H.hedgePicks(expiry, 'collar', 100, { put: 90, call: 115 })), [90, -115]);
+  assert.deepEqual(strikesOf(H.hedgePicks(expiry, 'spread', 100, { put: 90, low: 85 })), [90, -85]);
+  // a strike that is not listed, or on the wrong side of the other leg, gives way to the starting point
+  assert.deepEqual(strikesOf(H.hedgePicks(expiry, 'put', 100, { put: 93 })), [95]);
+  assert.deepEqual(strikesOf(H.hedgePicks(expiry, 'spread', 100, { put: 90, low: 95 })), [90, -80]);
+  assert.deepEqual(strikesOf(H.hedgePicks(expiry, 'collar', 100, { put: 105, call: 100 })), [105, -110]);
+  // nothing below the lowest put to sell, no call above the price, no put with a price
+  assert.equal(H.hedgePicks(expiry, 'spread', 100, { put: 80 }), null);
+  assert.equal(H.hedgePicks({ ...expiry, calls: expiry.calls.slice(0, 2) }, 'collar', 100), null);
+  const unpriced = expiry.puts.map(c => ({ ...c, mark: null, theo: null }));
+  assert.equal(H.hedgePicks({ ...expiry, puts: unpriced }, 'put', 100), null);
+  assert.deepEqual(strikesOf(H.hedgePicks({ ...expiry, puts: [unpriced[3], expiry.puts[2]] }, 'put', 100)), [90]);
+  // the levels on offer: nearest listed strikes, each once, highest first, with the chosen one kept
+  const levels = H.protectionLevels(expiry, 100, expiry.puts[5]).map(c => c.strike);
+  assert.deepEqual(levels, [105, 100, 95, 90, 85, 80]);
+  assert.deepEqual(H.protectionLevels({ ...expiry, puts: [] }, 100), []);
+});
+
+test('hedge: sized puts cap the loss of the shares they cover', () => {
+  const [[put]] = H.hedgePicks(expiry, 'put', 100);
+  const hedged = (shares, contracts) =>
+    model.analysePosition([model.stockLeg(1, shares, 100), model.legFromContract(put, 1, contracts, null, now)], {
+      S: 100,
+      r: 0.04,
+      now,
+      vol: 0.3,
+    });
+  const full = hedged(500, H.sizeHedge({ shares: 500 }).contracts);
+  close(full.maxLoss, -(100 - 95 + 2.1) * 500, 1e-6, 'fully covered: the fall to the strike plus the premium');
+  close(full.breakevens[0], 102.1, 1e-6, 'the shares must rise by the premium to break even');
+  const part = hedged(500, H.sizeHedge({ shares: 500, part: 0.4 }).contracts); // 2 contracts
+  close(part.maxLoss, -(300 * 100 + 200 * 5 + 200 * 2.1), 1e-6, 'the 300 uncovered shares can still go to zero');
+  const many = H.sizeHedge({ shares: 500, by: 'delta', delta: put.delta }).contracts; // each cancels 36 shares today
+  assert.equal(many, 14);
+  const legs = [model.stockLeg(1, 500, 100), model.legFromContract(put, 1, many, null, now)];
+  const at = price => model.positionPnl(legs, price, expiry.close, 0.04);
+  close(at(60) - at(90), 30 * (many * 100 - 500), 1e-6, 'more puts than shares: below the strike a deeper fall gains');
+});
+
+test('hedge: beta and correlation of one price series against another', () => {
+  const against = [100],
+    same = [50],
+    opposite = [20];
+  let seed = 11;
+  for (let i = 0; i < 250; i++) {
+    seed = (seed * 16807) % 2147483647;
+    const move = (seed / 2147483647 - 0.5) * 0.04; // daily moves within +/-2%
+    against.push(against[i] * (1 + move));
+    same.push(same[i] * (1 + 0.8 * move));
+    opposite.push(opposite[i] * (1 - 0.5 * move));
+  }
+  const fit = H.betaTo(same, against);
+  close(fit.beta, 0.8, 1e-9, 'beta');
+  close(fit.corr, 1, 1e-9, 'correlation');
+  assert.equal(fit.days, 250);
+  close(H.betaTo(opposite, against).beta, -0.5, 1e-9, 'a series that moves the other way');
+  close(H.betaTo(opposite, against).corr, -1, 1e-9, 'correlation of the opposite series');
+  // days before a ticker first traded have no price: they are skipped, not counted as moves
+  const late = same.map((v, i) => (i < 100 ? null : v));
+  close(H.betaTo(late, against).beta, 0.8, 1e-9, 'beta over the days both have');
+  assert.equal(H.betaTo(late, against).days, 150);
+  assert.equal(H.betaTo(same.slice(0, 40), against), null, 'too few days');
+  assert.equal(
+    H.betaTo(
+      same,
+      against.map(() => 100),
+    ),
+    null,
+    'nothing to compare with',
+  );
+});
 console.log(`\n${passed} checks passed`);

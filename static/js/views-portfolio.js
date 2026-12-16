@@ -92,13 +92,16 @@ const JOBS = {
   async history(api, m, symbols) {
     if (!symbols.length) return;
     // ponytail: the first MAX_HISTORY tickers only; rank by size first if portfolios ever get that long
-    const wanted = [...symbols.slice(0, MAX_HISTORY), P.FX, ...Object.values(P.BENCHMARKS)];
-    m.history = await api(`/api/closes?symbols=${listOf(wanted)}&range=1Y`);
+    const wanted = [...symbols.slice(0, MAX_HISTORY), P.FX, ...Object.values(P.BENCHMARKS), m.also];
+    m.history = await api(`/api/closes?symbols=${listOf([...new Set(wanted.filter(Boolean))])}&range=1Y`);
   },
 };
 
-/** Start whatever part of the market data is missing or has gone stale. Each part redraws the view when it lands. */
-function ensure(ctx, holdings) {
+/**
+ * Start whatever part of the market data is missing or has gone stale. Each part redraws the view when it lands.
+ * also: one more ticker whose year of prices is wanted (the Hedge view measures the holdings against it).
+ */
+function ensure(ctx, holdings, also = null) {
   const key = holdings
     .map(hd => `${hd.symbol}:${hd.option?.occ ?? ''}`)
     .sort()
@@ -107,6 +110,10 @@ function ensure(ctx, holdings) {
     market = { key, quotes: {}, options: {}, profiles: {}, history: null, got: {}, failed: {}, busy: {}, problems: {} };
   const m = market,
     now = Date.now();
+  if (also && m.also !== also && !m.busy.history && !m.history?.closes[also]) {
+    m.also = also; // the year of prices is asked for again, with this ticker in it
+    m.got.history = 0;
+  }
   const symbols = [...new Set(holdings.map(hd => hd.symbol).filter(Boolean))];
   for (const part of Object.keys(JOBS)) {
     const fresh = m.got[part] && now - m.got[part] < AGE[part];
@@ -126,9 +133,35 @@ function ensure(ctx, holdings) {
       )
       .finally(() => {
         m.busy[part] = false;
-        if (m === market && ctx.app.view === 'portfolio') ctx.rerenderView();
+        if (m === market && ['portfolio', 'hedge'].includes(ctx.app.view)) ctx.rerenderView();
       });
   }
+}
+
+/**
+ * The holdings as the Portfolio view shows them (its account and its currency), valued with what
+ * the market has said so far, and how they moved over the past year. The Hedge view sizes against
+ * the same figures. also: one more ticker to fetch the year of prices for, next to the holdings'.
+ */
+export function measure(ctx, also = null) {
+  const all = ctx.app.portfolio.holdings;
+  const p = ctx.prefs('portfolio', { base: 'CAD', account: 'all' }, { base: P.BASES });
+  const accounts = [...new Set(all.map(hd => hd.account).filter(Boolean))];
+  if (p.account !== 'all' && !accounts.includes(p.account)) p.account = 'all';
+  const holdings = p.account === 'all' ? all : all.filter(hd => hd.account === p.account);
+  ensure(ctx, all, also);
+  const m = market,
+    rate = m.quotes[P.FX]?.price;
+  const prices = { quotes: m.quotes, options: m.options, usdcad: rate, usdcadChangePct: m.quotes[P.FX]?.changePct };
+  const valued = P.valuePortfolio(holdings, prices, p.base);
+  const currencies = {
+    ...Object.fromEntries(Object.values(m.quotes).map(q => [q.symbol, q.currency])),
+    ...P.BENCHMARK_CURRENCY,
+  };
+  const risk = m.history
+    ? P.riskModel(P.positions(valued.rows), m.history, { base: p.base, total: valued.total, currencies })
+    : null;
+  return { p, accounts, holdings, m, rate, valued, risk };
 }
 
 // ---------------------------------------------------------------- small pieces
@@ -795,21 +828,13 @@ export function render(root, ctx) {
   if (linked && due && !link.syncing) sync(ctx, true);
   if (!all.length) return append(root, banner(), linkTrouble(ctx), welcome(ctx));
 
-  const p = ctx.prefs('portfolio', { base: 'CAD', account: 'all' }, { base: P.BASES });
-  const accounts = [...new Set(all.map(hd => hd.account).filter(Boolean))];
-  if (p.account !== 'all' && !accounts.includes(p.account)) p.account = 'all';
-  const holdings = p.account === 'all' ? all : all.filter(hd => hd.account === p.account);
+  const { p, accounts, holdings, m, rate, valued, risk } = measure(ctx);
+  const priced = !!m.got.quotes;
   const set = (key, value) => {
     p[key] = value;
     ctx.savePrefs();
     ctx.rerenderView();
   };
-  ensure(ctx, all);
-  const m = market,
-    priced = !!m.got.quotes;
-  const rate = m.quotes[P.FX]?.price;
-  const prices = { quotes: m.quotes, options: m.options, usdcad: rate, usdcadChangePct: m.quotes[P.FX]?.changePct };
-  const valued = P.valuePortfolio(holdings, prices, p.base);
   const rows = [...valued.rows].sort((a, b) => (b.valueBase ?? -Infinity) - (a.valueBase ?? -Infinity));
   const nameOf = r =>
     r.holding.option
@@ -859,6 +884,16 @@ export function render(root, ctx) {
       ? select([['all', 'All accounts'], ...accounts.map(a => [a, a])], p.account, v => set('account', v), 'Account')
       : null,
     seg(P.BASES, p.base, v => set('base', v), 'Show in'),
+    btn(
+      'HEDGE',
+      () => {
+        ctx.prefs('hedge', {}).target = 'portfolio';
+        ctx.savePrefs();
+        ctx.load('SPY', 'hedge'); // a broad index fund to start from: any ticker with options can take its place there
+      },
+      '',
+      'Size an options hedge for these holdings',
+    ),
     linked
       ? btn(
           link.syncing ? 'SYNCING…' : 'SYNC',
@@ -1058,7 +1093,9 @@ export function render(root, ctx) {
       priced || m.problems.quotes
         ? table(columns, rows, { onRow: open, cls: 'holdings' })
         : skeletonLines(Math.min(rows.length + 1, 9)),
-      note('Click a row to open that ticker. Options open on their contract in the chain.'),
+      note(
+        'Click a row to open that ticker. Options open on their contract in the chain. To size protection for one holding, open it and switch to the HEDGE view.',
+      ),
     ),
   );
   if (!priced) return;
@@ -1134,13 +1171,6 @@ export function render(root, ctx) {
   // --- diversification
   append(root, h('h3', { class: 'band', tip: 'diversification' }, 'Diversification check'));
   const conc = P.concentration(valued.rows);
-  const currencies = {
-    ...Object.fromEntries(Object.values(m.quotes).map(q => [q.symbol, q.currency])),
-    ...P.BENCHMARK_CURRENCY,
-  };
-  const risk = m.history
-    ? P.riskModel(P.positions(valued.rows), m.history, { base: p.base, total: valued.total, currencies })
-    : null;
   const waiting = !m.got.history && !m.problems.history;
   if (!conc) return append(root, empty('Nothing here has a value yet, so there is nothing to measure.'));
 

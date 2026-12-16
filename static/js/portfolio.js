@@ -373,7 +373,7 @@ export function afterSync(synced, current) {
 // ---------------------------------------------------------------- valuing
 
 /** What one unit of a currency is worth in another. Only Canadian and US dollars are handled. */
-const fxRate = (from, to, usdcad) =>
+export const fxRate = (from, to, usdcad) =>
   from === to
     ? 1
     : !(usdcad > 0)
