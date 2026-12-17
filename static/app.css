@@ -1969,11 +1969,150 @@ a.btn {
 }
 
 /* ---------- hedge ---------- */
-/* the choices sit in one panel, row under row: the expiry picker there needs no frame of its own */
+/* five numbered rows of choices in one panel; the expiry picker there needs no frame of its own */
 .hedge-setup .panel-body > * + * {
-  margin-top: 8px;
+  margin-top: 6px;
 }
-.hedge-setup .expiries {
+/* one numbered choice: the number, then its controls, which wrap beside it on a narrow screen */
+.choice {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 3px 4px;
+}
+.choice > .row {
+  flex: 1;
+  min-width: 0;
+}
+.choice .field,
+.choice .seg {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.choice .expiries {
+  flex: 1;
+  min-width: 0;
   border: 0;
   padding: 0;
+  background: none;
+}
+.step {
+  flex: none;
+  width: calc(19px * var(--text));
+  height: calc(19px * var(--text));
+  margin-top: 2px;
+  border-radius: 50%;
+  background: var(--line2);
+  color: var(--ink);
+  font-size: calc(10.5px * var(--text));
+  font-weight: 700;
+  line-height: calc(19px * var(--text));
+  text-align: center;
+}
+.hint {
+  flex: 1 1 260px;
+  min-width: 200px;
+  color: var(--muted);
+  font-family: var(--sans);
+  font-size: calc(12px * var(--text));
+  line-height: 1.4;
+}
+/* the row, or the answer, that the teacher is talking about */
+.choice.hot,
+.panel.answer.hot {
+  outline: 1px dashed var(--amber);
+  outline-offset: 1px;
+}
+.choice.hot {
+  background: var(--amber-bg);
+}
+.choice.hot .step {
+  background: var(--amber);
+  color: #000;
+}
+
+/* the answer, and the teacher: sentences to read, so in the reading face */
+.answer > .panel-body,
+.teacher > .panel-body {
+  padding: 10px 12px;
+  font-family: var(--sans);
+  font-size: calc(13.5px * var(--text));
+  line-height: 1.55;
+}
+.answer p,
+.teacher p {
+  max-width: 88ch;
+  margin: 0 0 6px;
+}
+.answer p {
+  color: var(--ink2);
+}
+.answer p:last-child {
+  margin-bottom: 0;
+}
+.answer p.head {
+  margin-bottom: 8px;
+  color: var(--ink);
+  font-size: calc(16px * var(--text));
+  font-weight: 600;
+}
+.answer b,
+.teacher b {
+  color: #fff;
+}
+.answer.warn,
+.teacher {
+  border-color: var(--amber-dim);
+}
+.answer.warn p.head {
+  color: var(--amber);
+}
+.teacher h3 {
+  margin: 0 0 6px;
+  color: var(--amber);
+  font-size: calc(15px * var(--text));
+  font-weight: 600;
+}
+.teacher .try {
+  margin: 8px 0;
+  padding: 6px 10px;
+  border-left: 3px solid var(--amber);
+  background: var(--amber-bg);
+}
+.teacher .try b {
+  color: var(--amber);
+}
+.teacher .try.did {
+  border-left-color: var(--up);
+  background: #071607;
+}
+.teacher .try.did b {
+  color: var(--up);
+}
+.teacher .nav {
+  margin-top: 10px;
+  font-family: var(--mono);
+}
+.teacher .dots {
+  display: inline-flex;
+  gap: 5px;
+  margin-left: 6px;
+}
+.teacher .dots i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--line2);
+}
+.teacher .dots i.past {
+  background: var(--amber-dim);
+}
+.teacher .dots i.on {
+  background: var(--amber);
+}
+.invite {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  align-items: center;
 }

@@ -315,4 +315,185 @@ test('hedge: beta and correlation of one price series against another', () => {
     'nothing to compare with',
   );
 });
+test('hedge: the expiry and the floors the view starts on', () => {
+  const near = { days: 5 },
+    mid = { days: 61 },
+    far = { days: 200 };
+  assert.equal(H.firstExpiry([near, mid, far]), mid, 'the first at least 60 days away');
+  assert.equal(H.firstExpiry([near]), near, 'nothing that far out: the last one listed');
+  assert.equal(H.firstExpiry([]), null);
+  const floors = (chosen, levels) => H.protectionLevels(expiry, 100, chosen, levels).map(c => c.strike);
+  assert.deepEqual(floors(null, [0, -0.05, -0.1]), [100, 95, 90]);
+  assert.deepEqual(floors(expiry.puts[0], [0, -0.05, -0.1]), [100, 95, 90, 80], 'the chosen floor is always offered');
+  assert.deepEqual(floors(expiry.puts[3], [0, -0.05]), [100, 95], 'and never twice');
+});
+
+// ---- the words of the Hedge view (hedge-teacher.js): the answer, and the teacher's steps
+const T = await import('./static/js/hedge-teacher.js');
+/** A reading of the hedge on screen, as views-hedge.js builds it: a put on 100 shares unless told otherwise. */
+const reading = (over = {}) => ({
+  sym: 'XYZ',
+  S: 100,
+  whole: false,
+  thing: 'holding',
+  kind: 'put',
+  by: 'shares',
+  shares: 100,
+  value: 10000,
+  want: 100,
+  worth: 10000,
+  n: 1,
+  exact: 1,
+  covers: 100,
+  covered: 1,
+  cancelled: 0.3,
+  net: 70,
+  date: '2027-03-19',
+  days: 60,
+  K: 95,
+  putName: 'Mar 19 95 put',
+  sold: null,
+  cost: 210,
+  maxLoss: -710,
+  maxProfit: Infinity,
+  tooBig: false,
+  port: null,
+  holdings: 3,
+  ...over,
+});
+const lowPut = { strike: 80, name: 'Mar 19 80 put' },
+  highCall = { strike: 105, name: 'Mar 19 105 call' };
+const portfolio = { whole: true, thing: 'portfolio', port: { beta: 1.1, r2: 0.6 } };
+const READINGS = {
+  put: reading(),
+  spread: reading({ kind: 'spread', sold: lowPut, cost: 180, maxLoss: -1680 }),
+  collar: reading({ kind: 'collar', sold: highCall, cost: 10, maxLoss: -510, maxProfit: 490 }),
+  'a collar that pays': reading({ kind: 'collar', sold: highCall, cost: -40, maxLoss: -460, maxProfit: 540 }),
+  'a collar with more calls than shares': reading({
+    kind: 'collar',
+    by: 'delta',
+    sold: highCall,
+    n: 2,
+    exact: 1.9,
+    covers: 200,
+    covered: 2,
+    cancelled: 1.04,
+    net: -4,
+    cost: 20,
+    maxLoss: -Infinity,
+    maxProfit: 480,
+  }),
+  'by delta': reading({ by: 'delta', n: 3, exact: 3.23, covers: 300, covered: 3, cancelled: 0.93, net: 7, cost: 630 }),
+  'part of a holding': reading({ shares: 250, value: 25000, worth: 25000, want: 125, exact: 1.25, covered: 0.4 }),
+  'too big': reading({ shares: 15, value: 1500, want: 15, worth: 1500, exact: 0.15, covered: 6.667, tooBig: true }),
+  portfolio: reading({
+    ...portfolio,
+    shares: 180,
+    value: 18000,
+    want: 180,
+    worth: 16400,
+    n: 2,
+    exact: 1.8,
+    covers: 200,
+    covered: 1.11,
+    cost: 420,
+  }),
+  'a small portfolio': reading({
+    ...portfolio,
+    shares: 42.3,
+    value: 4230,
+    want: 42.3,
+    worth: 3850,
+    exact: 0.42,
+    covered: 2.36,
+    tooBig: true,
+  }),
+};
+/** Text fit to show: no value that failed to print, and every *bold* stretch closed. */
+const clean = (text, where) => {
+  assert.equal(typeof text, 'string', `${where}: not text`);
+  assert.ok(!/undefined|NaN|Infinity|\[object|null|—/.test(text), `${where}: ${text}`);
+  assert.equal(text.split('*').length % 2, 1, `${where}: a bold stretch is left open: ${text}`);
+};
+
+test('hedge: the answer reads cleanly for every kind of hedge', () => {
+  for (const [name, v] of Object.entries(READINGS)) {
+    const said = T.answer(v);
+    clean(said.head, `${name}, head`);
+    assert.ok(said.lines.length >= 3, `${name}: too little is said`);
+    said.lines.forEach((line, i) => clean(line, `${name}, line ${i + 1}`));
+    assert.equal(said.warn, !!v.tooBig, `${name}: the warning goes with a contract that is too big`);
+  }
+  assert.equal(T.answer(READINGS.put).head, 'Buy 1 × XYZ Mar 19 95 put: about $210.');
+  assert.match(
+    T.answer(READINGS.put).lines.join(' '),
+    /can lose together is \*\$710\*, against \$10,000 with no hedge/,
+  );
+  assert.match(T.answer(READINGS.spread).head, /and sell 1 × Mar 19 80 put: about \$180 net\.$/);
+  assert.match(
+    T.answer(READINGS.spread).lines.join(' '),
+    /pays \$1,500 at most/,
+    'the spread pays the gap between its strikes',
+  );
+  assert.match(T.answer(READINGS['a collar that pays']).head, /you receive about \$40\.00\.$/);
+  assert.match(T.answer(READINGS['a collar with more calls than shares']).lines.join(' '), /the loss has no limit/);
+  assert.match(T.answer(READINGS['too big']).lines.join(' '), /\*6\.7 times\* that/);
+  assert.match(T.answer(READINGS.portfolio).lines.join(' '), /about 60% of its swings/);
+});
+
+test('hedge: every step of the teacher can be done, and says what changed', () => {
+  const base = READINGS.put;
+  // What each step asks for, as the reading that doing it gives.
+  const tried = {
+    floor: reading({ K: 90, putName: 'Mar 19 90 put', cost: 110, maxLoss: -1110 }),
+    until: reading({ date: '2027-06-18', days: 151, putName: 'Jun 18 95 put', cost: 420, maxLoss: -920 }),
+    count: reading({
+      shares: 250,
+      value: 25000,
+      want: 250,
+      worth: 25000,
+      n: 3,
+      exact: 2.5,
+      covers: 300,
+      covered: 1.2,
+      cost: 630,
+    }),
+    spread: READINGS.spread,
+    collar: READINGS.collar,
+    today: READINGS['by delta'],
+    portfolio: READINGS['a small portfolio'],
+  };
+  const ROWS = ['answer', 'protect', 'until', 'floor', 'with', 'count']; // the places views-hedge.js can light up
+  assert.equal(T.STEPS.length, 9);
+  for (const step of T.STEPS) {
+    assert.ok(ROWS.includes(step.where), `${step.id}: points at a row the view does not have`);
+    clean(step.title, step.id);
+    for (const [name, v] of Object.entries(READINGS)) {
+      step.say(v).forEach((text, i) => clean(text, `${step.id} on ${name}, paragraph ${i + 1}`));
+      const task = step.task?.(v);
+      if (task != null) clean(task, `${step.id} on ${name}, task`);
+    }
+    if (!step.task) continue;
+    assert.equal(step.done(base, base), false, `${step.id}: marked done before anything was tried`);
+    const v = tried[step.id];
+    assert.ok(v, `${step.id}: this check does not know how to do the task`);
+    assert.equal(step.done(base, v), true, `${step.id}: doing the task is not noticed`);
+    const told = step.after(base, v);
+    assert.ok(told.length, `${step.id}: nothing is said after the task`);
+    told.forEach((text, i) => clean(text, `${step.id}, after, paragraph ${i + 1}`));
+  }
+  // Each of the changes above is one a learner can make at any step: no step's "after" may trip on it.
+  for (const step of T.STEPS.filter(s => s.task))
+    for (const [name, v] of Object.entries({ ...READINGS, ...tried }))
+      if (step.done(base, v)) step.after(base, v).forEach(text => clean(text, `${step.id} after ${name}`));
+  assert.equal(
+    T.STEPS.find(s => s.id === 'portfolio').task(reading({ holdings: 0 })),
+    null,
+    'no holdings, nothing to try',
+  );
+  assert.match(
+    T.STEPS.find(s => s.id === 'floor').after(base, tried.floor)[0],
+    /from \$95\.00 to \*\$90\.00\*.*from \$210 to \*\$110\*/,
+  );
+});
 console.log(`\n${passed} checks passed`);

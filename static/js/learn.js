@@ -5,6 +5,8 @@ import * as M from './model.js';
 import * as F from './fmt.js';
 import { h, append, btn, table } from './ui.js';
 import * as W from './learn-widgets.js';
+import * as HG from './hedge.js';
+import { startTeacher } from './views-hedge.js';
 
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
 /** Trusted lesson markup to nodes. Anything that comes from market data goes through esc() first. */
@@ -706,6 +708,98 @@ const LESSONS = [
   },
 
   {
+    id: 'hedging',
+    group: 'Putting it to work',
+    title: 'Hedging: insurance on what you own',
+    body: (ex, x, ctx) => {
+      // Amounts are rounded to the cent before they are printed, as the HEDGE view does, so that the
+      // two never show the same sum a dollar apart.
+      const cents = v => Math.round(v * 100) / 100;
+      const g = hedgeExample(ex, ctx),
+        value = 100 * g.S,
+        cost = cents(100 * g.price),
+        gap = g.S - g.K;
+      const outcome = move => {
+        const end = g.S * (1 + move),
+          alone = cents(100 * (end - g.S)),
+          paid = cents(100 * Math.max(g.K - end, 0));
+        return { move, end, alone, paid, both: cents(alone + paid - cost) };
+      };
+      const cell = v => `<td class="${v > 0.5 ? 'up' : v < -0.5 ? 'down' : ''}">${F.pnl(v)}</td>`;
+      return [
+        ...H(`<h1>Hedging: insurance on what you own</h1>
+    <p class="lead">Every lesson so far used options to make a bet. A hedge does the opposite: it takes away part of a bet you already have. Owning shares is a bet that they rise. A put gains when they fall, so holding both makes the falls smaller.</p>
+    <div class="eg"><b>${g.real ? 'Live example' : 'Example'}</b>100 shares of <b>${x.sym}</b> at ${F.usd(g.S)}, and one put with a ${F.usd(g.K)} strike expiring ${esc(g.when)}, priced at about ${F.money(g.price)} a share. ${g.real ? 'These are the same numbers the HEDGE view starts from.' : 'Load a ticker with listed options to see real prices here.'}</div>
+    <h3>A put is an insurance policy</h3>
+    <p>The four parts of any insurance policy are all there:</p>
+    <table><tr><th>Insurance</th><th>In options</th><th>Here</th></tr>
+      <tr><td>What is insured</td><td>100 shares for each contract</td><td>100 ${x.sym} shares, worth ${F.money(value)}</td></tr>
+      <tr><td>The excess: the loss you carry first</td><td>The gap from today's price down to the strike</td><td>${F.usd(g.S)} − ${F.usd(g.K)} = ${F.usd(gap)} a share (${F.pct(gap / g.S)})</td></tr>
+      <tr><td>The premium</td><td>The price of the put, times 100</td><td>${F.money(cost)} (${F.pct(cost / value)} of the shares)</td></tr>
+      <tr><td>The term</td><td>The time to expiry</td><td>${g.days} days</td></tr></table>
+    <p>The strike is the <b>floor</b>. Down to the floor the fall is yours. Below it the put pays back every further dollar. If ${x.sym} never gets there, the premium is spent and nothing comes back, like car insurance in a year without a crash.</p>
+    <h3>With and without it</h3>
+    <p>What those 100 shares make or lose by expiry, alone and with the put:</p>
+    <table><tr><th>${x.sym} ends at</th><th>Shares alone</th><th>The put pays</th><th>Shares + put, after its cost</th></tr>
+      ${[-0.3, -0.2, -0.1, 0, 0.1, 0.2]
+        .map(outcome)
+        .map(
+          o =>
+            `<tr><td>${F.usd(o.end)} (${F.signedPct(o.move, 0)})</td>${cell(o.alone)}<td>${F.money(o.paid)}</td>${cell(o.both)}</tr>`,
+        )
+        .join('')}</table>
+    <p>Read down the last column. However far ${x.sym} falls, the loss stops at <b>${F.money(cents(100 * gap + cost))}</b>: the gap down to the floor plus the premium. When ${x.sym} rises you keep the gain, less the premium.</p>
+    <h3>How many contracts</h3>
+    <ul>
+      <li><b>One contract for every 100 shares.</b> 250 shares ÷ 100 = 2.5, and contracts are whole: 2 cover 200 shares, 3 cover 300.</li>
+      <li><b>A holding much smaller than 100 shares cannot be matched.</b> One contract on 15 shares insures 85 shares that are not there, and the premium for those is paid all the same.</li>
+      <li><b>Before expiry a put moves less than the shares do.</b> A put with a delta of −0.30 offsets 30% of a move today. Matching today's moves takes more contracts, and that number changes as the price does. The HEDGE view shows both ways of counting.</li>
+    </ul>
+    <h3>Three ways to pay less</h3>
+    <table><tr><th>What you do</th><th>What you give up</th></tr>
+      <tr><td>Pick a lower floor</td><td>You carry more of the fall yourself</td></tr>
+      <tr><td><b>Put spread</b>: also sell a put with a lower strike</td><td>The cover stops at that lower strike</td></tr>
+      <tr><td><b>Collar</b>: also sell a call above today's price</td><td>Your gains above the strike of the call</td></tr></table>
+    <h3>One hedge for a whole portfolio</h3>
+    <p>A put on one stock protects that stock. To cover many holdings with one trade, the options are bought on something that moves with all of them, usually a fund that follows the market, such as SPY. The size comes from <b>beta</b>: how far the portfolio has moved for each 1% move in the fund. A $50,000 portfolio with a beta of 1.2 has moved like $60,000 of the fund, so the hedge is sized for $60,000. It offsets only the moves the two share: a stock that falls on its own news is not covered.</p>
+    <div class="trap"><b>The trap:</b> insurance costs money every time. Buying this put again every ${g.days} days would cost about ${F.pct(((cost / value) * 365) / g.days, 0)} of the shares a year at today's prices, whether or not ${x.sym} ever falls. Holding fewer shares cuts the same risk with no premium, and gives up the gains on the shares sold.</div>
+    <div class="key"><b>Now try it on live numbers.</b> The HEDGE view (key 0) has a teacher that walks through all of this in short steps, changing one thing at a time and showing what it does to the cost and the cover.</div>`),
+        h(
+          'p',
+          null,
+          btn('START THE TEACHER', () => startTeacher(ctx), 'primary', 'Open the Hedge view with its teacher'),
+        ),
+      ];
+    },
+    quiz: () => [
+      {
+        q: 'You own 100 shares at $100 and buy one put with a $95 strike for $3 a share. The stock ends at $70. What have you lost in all?',
+        a: ['$3,000', '$800', '$300'],
+        right: 1,
+        why: 'The fall down to the floor is yours: $5 a share. Below $95 the put pays back the rest. Add the $3 premium: $8 a share, $800.',
+      },
+      {
+        q: 'You own 40 shares. What does one put contract cover?',
+        a: ['40 shares', '100 shares: 60 more than you own', '4,000 shares'],
+        right: 1,
+        why: 'A contract is always 100 shares. On 40 shares it covers 60 that are not there, and the premium for those is paid too.',
+      },
+      {
+        q: 'A collar costs less than a put alone. Why?',
+        a: ['It uses a cheaper put', 'You sell a call, and give up the gains above its strike', 'Brokers discount it'],
+        right: 1,
+        why: 'The buyer of the call pays you now. In return the gains above the strike of the call are theirs.',
+      },
+      {
+        q: 'A $50,000 portfolio has moved 1.2% for each 1% move in SPY. How much SPY does it move like?',
+        a: ['$41,667', '$50,000', '$60,000'],
+        right: 2,
+        why: '$50,000 × 1.2 = $60,000. That, not $50,000, is what a hedge on SPY is sized for.',
+      },
+    ],
+  },
+
+  {
     id: 'risk',
     group: 'Putting it to work',
     title: 'Risk checklist and common traps',
@@ -774,6 +868,35 @@ const LESSONS = [
 ];
 
 // ---------------------------------------------------------------- pieces built from live data
+
+/**
+ * The hedging lesson's example: one put about 5% below the price on 100 shares. With a chain loaded
+ * it is the put the HEDGE view starts on; without one it is a model price two months out.
+ */
+function hedgeExample(ex, ctx) {
+  const chain = ctx.app.chain,
+    exp = chain && HG.firstExpiry(chain.expiries),
+    put = exp && HG.hedgePicks(exp, 'put', chain.spot, {})?.[0][0];
+  if (put)
+    return {
+      S: chain.spot,
+      K: put.strike,
+      price: HG.priceOf(put),
+      days: Math.round(exp.days),
+      when: F.dateLong(exp.date),
+      real: true,
+    };
+  const days = 60,
+    K = +(ex.S * 0.95).toPrecision(3);
+  return {
+    S: ex.S,
+    K,
+    price: Q.bsm({ S: ex.S, K, T: days / 365, r: ex.r, q: ex.q, vol: ex.vol, put: true }).price,
+    days,
+    when: `${days} days from now`,
+    real: false,
+  };
+}
 
 function anatomy(ex, ctx) {
   const chain = ctx.app.chain,

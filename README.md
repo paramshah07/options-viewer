@@ -94,7 +94,7 @@ view after the ticker to land on it (`SPY CHAIN`).
 | 5 | Open interest | Positions and volume by strike, max pain, estimated dealer gamma |
 | 6 | Strategy | Multi-leg positions with payoff, break-evens, odds and net Greeks |
 | 7 | Calculator | Price any option, solve for implied volatility |
-| 8 | Learn | Thirteen lessons with live examples, sliders and quizzes |
+| 8 | Learn | Fourteen lessons with live examples, sliders and quizzes |
 | 9 | Portfolio | Your holdings: value, where the money really is, how diversified it is |
 | 0 | Hedge | How many puts offset your shares, or the whole portfolio, and what they cost |
 
@@ -211,24 +211,35 @@ Limits worth knowing:
 ## Sizing a hedge
 
 The Hedge view (key 0, or `HEDGE` in the command line) answers one question: how many option
-contracts offset a holding, and what do they cost? It uses the options of the ticker on screen.
+contracts offset a holding, and what do they cost? It uses the options of the ticker on screen,
+and reads from top to bottom: five numbered choices, then the answer.
 
-- **What to protect.** Shares of that ticker (the count comes from your portfolio, or type one),
-  or the whole portfolio. A portfolio is turned into shares first: the view measures how far it
-  moved for each 1% move in the ticker over the past year, and sizes the hedge for the shares that
-  would have moved the same way. Load a ticker the portfolio moves with, such as an index fund, or
-  press HEDGE on the Portfolio view, which starts with `SPY`.
-- **With what.** A put, a put spread (cheaper, and its cover stops at a lower strike) or a collar
-  (the put is paid for in part by selling a call, which gives up the gains above its strike).
-- **How many.** One contract covers 100 shares. Counted by *shares covered*, the puts make up at
-  expiry what those shares lose below the strike. Counted by *moves today*, there are enough
-  contracts to cancel the holding's day-to-day moves now (its delta): that takes more contracts,
-  and the number goes out of date as the price moves.
+1. **Protect.** Shares of that ticker (the count comes from your portfolio, or type one), or the
+   whole portfolio, and how much of it. A portfolio is turned into shares first: the view measures
+   how far it moved for each 1% move in the ticker over the past year, and sizes the hedge for the
+   shares that would have moved the same way. Load a ticker the portfolio moves with, such as an
+   index fund, or press HEDGE on the Portfolio view, which starts with `SPY`.
+2. **Until.** The date the cover runs to: the expiry of the options.
+3. **Floor.** The price below which the hedge pays: the strike of the put. A lower floor costs
+   less and leaves more of a fall to you.
+4. **Hedge with.** A put, a put spread (cheaper, and its cover stops at a lower strike) or a
+   collar (the put is paid for in part by selling a call, which gives up the gains above its
+   strike).
+5. **Count.** One contract covers 100 shares. Counted *1 per 100 shares*, the puts make up on the
+   last day what those shares lost below the floor. Counted *by today's moves*, there are enough
+   contracts to offset the holding's moves now (its delta): that takes more contracts, and the
+   number goes out of date as the price moves.
 
-The view shows the cost (in dollars, as a share of what is protected, and per year), a table of
-strikes to choose the level of protection from, the sum that led to the number of contracts, and
-what the holding makes or loses at expiry with and without the hedge. OPEN IN STRATEGY sends the
-legs to the Strategy view.
+**The answer** then says in a few sentences what to buy, what it costs, what it pays and the most
+the holding can still lose. When one contract is far bigger than what it would protect, it says
+that first. Under it are the same figures as numbers, a table of what the holding makes or loses
+with and without the hedge, more floors to choose from, and the sum that led to the number of
+contracts. OPEN IN STRATEGY sends the legs to the Strategy view.
+
+**The teacher** (the TEACHER button) walks through the screen in nine short steps on the live
+prices of the ticker that is loaded. Each step explains one idea, asks you to change one thing,
+and then says what that did to the cost and the cover, with the numbers before and after. The
+Learn course has the same ideas as a lesson, "Hedging: insurance on what you own".
 
 What it cannot do:
 
@@ -301,7 +312,7 @@ and puts everything behind a sign-in page instead.
 
 Start with `static/js/app.js`, then `model.js`, then any one view. The Portfolio view stands a
 little apart: read `portfolio.js`, then `views-portfolio.js`. The Hedge view sits on top of both:
-read `hedge.js`, then `views-hedge.js`.
+read `hedge.js`, then `views-hedge.js`; its sentences are in `hedge-teacher.js`.
 
 | File | What is in it |
 |---|---|
@@ -321,7 +332,8 @@ read `hedge.js`, then `views-hedge.js`.
 | `static/js/portfolio.js` | Portfolio maths: reading holdings (file or brokerage), valuing, breakdowns, risk |
 | `static/js/views-portfolio.js` | The Portfolio view: importing, the live link, the table and the panels |
 | `static/js/hedge.js` | Hedge maths: which contracts, how many, and how a portfolio moves with a ticker |
-| `static/js/views-hedge.js` | The Hedge view |
+| `static/js/views-hedge.js` | The Hedge view: the five choices, the answer, the tables and the teacher's panel |
+| `static/js/hedge-teacher.js` | The words of the Hedge view: the answer in plain English, and the teacher's nine steps |
 | `static/js/glossary.js` | Every hover tip and glossary entry |
 | `static/js/expiries.js`, `payoff.js` | The expiry picker and the profit-and-loss chart, shared by several views |
 | `static/js/ui.js`, `fmt.js` | Page and chart helpers; number and date formatting |
@@ -350,11 +362,12 @@ code. Turn on soft wrap in your editor when reading those.
 
     node tests.mjs
 
-Thirty-two checks run offline: the pricing formulas against textbook and reference values, the
+Thirty-five checks run offline: the pricing formulas against textbook and reference values, the
 chain model on made-up chains with known answers, strategy maths, hostile input from links, the
 portfolio maths (the holdings reader, the brokerage reader, valuation, breakdowns and risk
 measures) and the hedge sizing (contract counts, the strikes picked, and that the sized puts cap
-the loss) on inputs whose right answers are known. With the server running, nine more build live
+the loss) on inputs whose right answers are known, and that the Hedge view's answer and every
+step of its teacher read cleanly for each kind of hedge. With the server running, nine more build live
 chains for GEMI, SPY, SPX and VIX, and price and measure the sample portfolio, checking that every
 number is sane. Set `TERMINAL_URL` if the server is on another port.
 

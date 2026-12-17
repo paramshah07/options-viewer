@@ -1146,7 +1146,7 @@ function showHelp() {
       h(
         'p',
         { class: 'note' },
-        'The Hedge view (0) sizes protection with options on the ticker on screen: puts, a put spread or a collar. It protects either your shares of that ticker or the whole portfolio, counted as the shares of that ticker it has moved like over the past year. It shows how many contracts that takes, what they cost and what the holding makes or loses with and without them. It is a calculator: it does not say whether to hedge.',
+        'The Hedge view (0) sizes protection with options on the ticker on screen: puts, a put spread or a collar. It protects either your shares of that ticker or the whole portfolio, counted as the shares of that ticker it has moved like over the past year. Five numbered rows hold the choices, and the answer under them says in plain words how many contracts that takes, what they cost and what the holding can still lose. The TEACHER button there walks through it in nine short steps on live prices. It is a calculator: it does not say whether to hedge.',
       ),
       h(
         'p',

@@ -6,9 +6,13 @@ import { MULT } from './model.js';
 export const KINDS = ['put', 'spread', 'collar'];
 /** How far below the price the protection levels on offer start. */
 const LEVELS = [0, -0.025, -0.05, -0.075, -0.1, -0.15, -0.2, -0.25, -0.3];
+/** Protection is mostly held for months, so the expiry first shown is the first at least this many days away. */
+export const FIRST_DAYS = 60;
 
+/** What a contract costs for one share: the middle of its bid and ask, or the model's price when it has no quote. */
+export const priceOf = c => c.mark ?? c.theo;
 /** A contract that can be costed and sized: it has a price (quoted, or the model's) and a delta. */
-const usable = c => (c.mark ?? c.theo) > 0 && c.delta != null;
+const usable = c => priceOf(c) > 0 && c.delta != null;
 const nearest = (list, target) =>
   list.reduce((a, b) => (Math.abs(b.strike - target) < Math.abs(a.strike - target) ? b : a), list[0]) ?? null;
 
@@ -47,10 +51,18 @@ export function hedgePicks(exp, kind, S, strikes = {}) {
     : null;
 }
 
-/** Up to nine puts of an expiry, from the price down to 30% below it, highest first: the levels to choose from. */
-export function protectionLevels(exp, S, chosen = null) {
+/** The expiry a hedge starts on: the first at least minDays away, or the last one listed. */
+export const firstExpiry = (expiries, minDays = FIRST_DAYS) =>
+  expiries.find(e => e.days >= minDays) || expiries[expiries.length - 1] || null;
+
+/**
+ * The puts of an expiry nearest to each level, highest first, with the chosen one among them: the
+ * floors to choose from. levels are moves from the price: the default runs from the price itself
+ * down to 30% below it, which gives up to nine puts.
+ */
+export function protectionLevels(exp, S, chosen = null, levels = LEVELS) {
   const puts = exp.puts.filter(usable);
-  const picked = new Set([chosen, ...LEVELS.map(drop => nearest(puts, S * (1 + drop)))]);
+  const picked = new Set([chosen, ...levels.map(drop => nearest(puts, S * (1 + drop)))]);
   return [...picked].filter(Boolean).sort((a, b) => b.strike - a.strike);
 }
 
