@@ -6,6 +6,12 @@
       "runtimeExecutable": "uv",
       "runtimeArgs": ["run", "server.py", "--no-browser"],
       "port": 8765
+    },
+    {
+      "name": "options-terminal-8766",
+      "runtimeExecutable": "uv",
+      "runtimeArgs": ["run", "server.py", "--no-browser", "--port", "8766"],
+      "port": 8766
     }
   ]
 }
